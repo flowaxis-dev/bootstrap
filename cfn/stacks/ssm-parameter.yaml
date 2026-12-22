@@ -1,0 +1,21 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: One plain String SSM parameter under /<Prefix>/. SecureString is not supported by CloudFormation.
+Parameters:
+  Prefix:
+    Type: String
+    AllowedPattern: '^[a-z][a-z0-9-]{1,11}$'
+  Name:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
+  Value:
+    Type: String
+    MaxLength: 4096
+Resources:
+  Parameter:
+    Type: AWS::SSM::Parameter
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Sub '/${Prefix}/${Name}'
+      Type: String
+      Value: !Ref Value

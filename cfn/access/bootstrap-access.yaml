@@ -1,0 +1,311 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Generic AWS access bootstrap, one stack per account. Creates a change-set-only
+  proposer role, a no-IAM CloudFormation execution role and two GitHub OIDC roles
+  tied to immutable workflow tags. Name this stack <Prefix>-access so it is outside
+  the <Prefix>-bootstrap-* scope that these roles can manage.
+
+Parameters:
+  Prefix:
+    Type: String
+    AllowedPattern: '^[a-z][a-z0-9-]{1,11}$'
+    Description: Lowercase prefix for every role, stack and resource name.
+  GitHubOrg:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9-]{1,39}$'
+  WorkflowRepo:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9._-]{1,100}$'
+    Description: Repository that hosts bootstrap-propose.yml and bootstrap-execute.yml.
+  CallerRepo:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9._-]{1,100}$'
+    Description: Repository whose protected environments call those workflows.
+  WorkflowTag:
+    Type: String
+    AllowedPattern: '^v[1-9][0-9]*$'
+    Description: Immutable major tag of the workflow repository, for example v1.
+  ProposerPrincipalArn:
+    Type: String
+    AllowedPattern: '^arn:aws[a-z-]*:iam::[0-9]{12}:(role|user)/.+$'
+    Description: Identity that may only propose change sets, for example the MCP principal.
+  TemplateBucket:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+    Description: Versioned bucket that holds reviewed templates under stacks/.
+  CreateOidcProvider:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Description: Use true only if the account has no token.actions.githubusercontent.com provider.
+
+Conditions:
+  CreateProvider: !Equals [!Ref CreateOidcProvider, 'true']
+
+Resources:
+  OidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+
+  ExecRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${Prefix}-cfn-exec'
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: scoped-resources
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: KmsCreate
+                Effect: Allow
+                Action: [kms:CreateKey, kms:TagResource]
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestTag/bootstrap-prefix: !Ref Prefix
+              - Sid: KmsManageTagged
+                Effect: Allow
+                Action:
+                  - kms:DescribeKey
+                  - kms:EnableKeyRotation
+                  - kms:GetKeyPolicy
+                  - kms:GetKeyRotationStatus
+                  - kms:ListResourceTags
+                  - kms:PutKeyPolicy
+                  - kms:UpdateKeyDescription
+                  - kms:TagResource
+                  - kms:UntagResource
+                Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/bootstrap-prefix: !Ref Prefix
+              - Sid: KmsAlias
+                Effect: Allow
+                Action: [kms:CreateAlias, kms:DeleteAlias, kms:UpdateAlias]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:alias/${Prefix}-*'
+                  - !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+              - Sid: KmsList
+                Effect: Allow
+                Action: [kms:ListAliases]
+                Resource: '*'
+              - Sid: LambdaLayers
+                Effect: Allow
+                Action:
+                  - lambda:PublishLayerVersion
+                  - lambda:GetLayerVersion
+                  - lambda:DeleteLayerVersion
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${Prefix}-*'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${Prefix}-*:*'
+              - Sid: LayerSourceRead
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${TemplateBucket}/layers/*'
+              - Sid: SsmParameters
+                Effect: Allow
+                Action:
+                  - ssm:PutParameter
+                  - ssm:DeleteParameter
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:AddTagsToResource
+                  - ssm:RemoveTagsFromResource
+                  - ssm:ListTagsForResource
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/*'
+              - Sid: SsmDescribe
+                Effect: Allow
+                Action: ssm:DescribeParameters
+                Resource: '*'
+              - Sid: LogGroups
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:DeleteLogGroup
+                  - logs:PutRetentionPolicy
+                  - logs:DeleteRetentionPolicy
+                  - logs:TagResource
+                  - logs:UntagResource
+                  - logs:ListTagsForResource
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/${Prefix}/*'
+              - Sid: LogsDescribe
+                Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: '*'
+              - Sid: NoIamNoEscalation
+                Effect: Deny
+                Action:
+                  - 'iam:*'
+                  - sts:AssumeRole
+                  - 'organizations:*'
+                  - kms:ScheduleKeyDeletion
+                  - kms:DisableKey
+                Resource: '*'
+
+  ProposerPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Prefix}-propose-changesets'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ProposeOnly
+            Effect: Allow
+            Action:
+              - cloudformation:CreateChangeSet
+              - cloudformation:DescribeChangeSet
+              - cloudformation:DescribeStacks
+              - cloudformation:GetTemplateSummary
+              - cloudformation:ListChangeSets
+            Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Prefix}-bootstrap-*/*'
+            Condition:
+              ArnEquals:
+                cloudformation:RoleArn: !GetAtt ExecRole.Arn
+          - Sid: TemplateOnlyFromReviewedPrefix
+            Effect: Deny
+            Action: cloudformation:CreateChangeSet
+            Resource: '*'
+            Condition:
+              StringNotLike:
+                cloudformation:TemplateUrl: !Sub 'https://${TemplateBucket}.s3.${AWS::Region}.amazonaws.com/stacks/*'
+          - Sid: ResourceTypesAllowlist
+            Effect: Deny
+            Action: cloudformation:CreateChangeSet
+            Resource: '*'
+            Condition:
+              ForAnyValue:StringNotLike:
+                cloudformation:ResourceTypes:
+                  - AWS::KMS::Key
+                  - AWS::KMS::Alias
+                  - AWS::Lambda::LayerVersion
+                  - AWS::SSM::Parameter
+                  - AWS::Logs::LogGroup
+          - Sid: ReadReviewedTemplates
+            Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${TemplateBucket}/stacks/*'
+          - Sid: PassOnlyTheExecRole
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !GetAtt ExecRole.Arn
+            Condition:
+              StringEquals:
+                iam:PassedToService: cloudformation.amazonaws.com
+          - Sid: NeverExecuteOrDelete
+            Effect: Deny
+            Action:
+              - cloudformation:ExecuteChangeSet
+              - cloudformation:CreateStack
+              - cloudformation:UpdateStack
+              - cloudformation:DeleteStack
+              - cloudformation:SetStackPolicy
+              - cloudformation:UpdateTerminationProtection
+            Resource: '*'
+
+  McpProposerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${Prefix}-mcp-proposer'
+      MaxSessionDuration: 3600
+      ManagedPolicyArns:
+        - !Ref ProposerPolicy
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Ref ProposerPrincipalArn
+            Action: sts:AssumeRole
+
+  WorkflowProposerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${Prefix}-workflow-proposer'
+      MaxSessionDuration: 3600
+      ManagedPolicyArns:
+        - !Ref ProposerPolicy
+      Policies:
+        - PolicyName: publish-reviewed-templates
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${TemplateBucket}/stacks/*'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}/${CallerRepo}:environment:${Prefix}-bootstrap-propose'
+                token.actions.githubusercontent.com:job_workflow_ref: !Sub '${GitHubOrg}/${WorkflowRepo}/.github/workflows/bootstrap-propose.yml@refs/tags/${WorkflowTag}'
+
+  ExecutorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${Prefix}-workflow-executor'
+      MaxSessionDuration: 3600
+      Policies:
+        - PolicyName: execute-reviewed-changesets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:GetTemplate
+                Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Prefix}-bootstrap-*/*'
+              - Effect: Deny
+                Action:
+                  - cloudformation:DeleteStack
+                  - cloudformation:CreateStack
+                  - cloudformation:UpdateStack
+                  - cloudformation:SetStackPolicy
+                  - cloudformation:UpdateTerminationProtection
+                Resource: '*'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}/${CallerRepo}:environment:${Prefix}-bootstrap-apply'
+                token.actions.githubusercontent.com:job_workflow_ref: !Sub '${GitHubOrg}/${WorkflowRepo}/.github/workflows/bootstrap-execute.yml@refs/tags/${WorkflowTag}'
+
+Outputs:
+  ExecRoleArn:
+    Value: !GetAtt ExecRole.Arn
+  McpProposerRoleArn:
+    Value: !GetAtt McpProposerRole.Arn
+  WorkflowProposerRoleArn:
+    Value: !GetAtt WorkflowProposerRole.Arn
+  ExecutorRoleArn:
+    Value: !GetAtt ExecutorRole.Arn
