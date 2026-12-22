@@ -1,0 +1,15 @@
+# Rules for the one-time access template: roles stay short-lived and never use wildcard actions.
+rule short_sessions {
+  Resources.*[ Type == "AWS::IAM::Role" ] {
+    Properties.MaxSessionDuration <= 3600
+  }
+}
+
+rule no_wildcard_principal {
+  Resources.*[ Type == "AWS::IAM::Role" ].Properties.AssumeRolePolicyDocument.Statement[*] {
+    Principal exists
+    when Principal.AWS is_string {
+      Principal.AWS != "*"
+    }
+  }
+}

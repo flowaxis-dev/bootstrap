@@ -1,0 +1,21 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: One CloudWatch log group under /<Prefix>/ with bounded retention.
+Parameters:
+  Prefix:
+    Type: String
+    AllowedPattern: '^[a-z][a-z0-9-]{1,11}$'
+  Name:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9._/-]+$'
+  RetentionInDays:
+    Type: Number
+    AllowedValues: [7, 14, 30, 60, 90, 180, 365]
+    Default: 30
+Resources:
+  Group:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub '/${Prefix}/${Name}'
+      RetentionInDays: !Ref RetentionInDays
