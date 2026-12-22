@@ -21,10 +21,21 @@ jobs:
           tofu init -backend=false -input=false
           tofu validate
           tofu test
+      - name: Validate CloudFormation bootstrap templates
+        env:
+          GUARD_SHA256: 471e0bc96796c76bb29eb819deed467d0558c008b6445065c912fa06b176d75e
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet cfn-lint==1.64.0
+          curl -fsSL -o "$RUNNER_TEMP/guard.tgz" https://github.com/aws-cloudformation/cloudformation-guard/releases/download/3.4.0/cfn-guard-v3-ubuntu-latest.tar.gz
+          echo "$GUARD_SHA256  $RUNNER_TEMP/guard.tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/guard" && tar -xzf "$RUNNER_TEMP/guard.tgz" -C "$RUNNER_TEMP/guard"
+          export PATH="$RUNNER_TEMP/venv/bin:$RUNNER_TEMP/guard/cfn-guard-v3-ubuntu-latest:$PATH"
+          bash tests/cfn/run.sh
   review:
     permissions:
       contents: read
-    uses: flowaxis-dev/core/.github/workflows/review.yml@bbdd46c9221f880af120981e6497086af686b534
+    uses: flowaxis-dev/core/.github/workflows/review.yml@v1
   flowaxis-merge:
     needs: [check, review]
     if: always()

@@ -3,3 +3,7 @@
 ## 2026-12-19
 
 Initial preview on feature/offline-adapter for release/0.1.0. Two OpenTofu plan-only tests cover scoped resources, role separation and wildcard rejection. See the [PR and checks](https://github.com/flowaxis-dev/bootstrap/pulls?q=is%3Apr+head%3Afeature%2Foffline-adapter) for the reviewed revision. Review private environment bindings, trust and boundaries separately before an authorized pilot. No live operations.
+
+## 2026-12-22
+
+Draft generic AWS access bootstrap in `cfn/`: one access template, three example stack templates, two cfn-guard rule sets and negative fixtures. `tests/cfn/run.sh` passed locally with cfn-lint 1.64.0 and cfn-guard 3.4.0, and the check workflow now runs it. The IAM-role fixture and the missing-Retain fixture are rejected by the stack rules. Not deployed and not tested against an account. Launching the access stack creates IAM roles and needs separate authorization.
