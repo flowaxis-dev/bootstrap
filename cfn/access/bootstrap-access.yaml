@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   Generic AWS access bootstrap, one stack per account. Creates a change-set-only
   proposer role, a no-IAM CloudFormation execution role and two GitHub OIDC roles
-  tied to immutable workflow tags. Name this stack <Prefix>-access so it is outside
+  tied to immutable workflow tags. Also creates the private versioned template bucket. Name this stack <Prefix>-access so it is outside
   the <Prefix>-bootstrap-* scope that these roles can manage.
 
 Parameters:
@@ -17,6 +17,10 @@ Parameters:
     Type: String
     AllowedPattern: '^[A-Za-z0-9._-]{1,100}$'
     Description: Repository that hosts bootstrap-propose.yml and bootstrap-execute.yml.
+  WorkflowOrg:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9-]{1,39}$'
+    Description: Organization that owns WorkflowRepo. It may differ from GitHubOrg, for example when the reusable workflows are consumed by tag from a public organization or copied into your own.
   CallerRepo:
     Type: String
     AllowedPattern: '^[A-Za-z0-9._-]{1,100}$'
@@ -29,10 +33,6 @@ Parameters:
     Type: String
     AllowedPattern: '^arn:aws[a-z-]*:iam::[0-9]{12}:(role|user)/.+$'
     Description: Identity that may only propose change sets, for example the MCP principal.
-  TemplateBucket:
-    Type: String
-    AllowedPattern: '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
-    Description: Versioned bucket that holds reviewed templates under stacks/.
   CreateOidcProvider:
     Type: String
     AllowedValues: ['true', 'false']
@@ -42,12 +42,67 @@ Conditions:
   CreateProvider: !Equals [!Ref CreateOidcProvider, 'true']
 
 Resources:
+  TemplateBucketResource:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub '${Prefix}-templates-${AWS::AccountId}-${AWS::Region}'
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:source'
+          Value: !Sub '${WorkflowOrg}/${WorkflowRepo}'
+
+  TemplateBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Bucket: !Ref TemplateBucketResource
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-templates-${AWS::AccountId}-${AWS::Region}'
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-templates-${AWS::AccountId}-${AWS::Region}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
   OidcProvider:
     Type: AWS::IAM::OIDCProvider
     Condition: CreateProvider
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:source'
+          Value: !Sub '${WorkflowOrg}/${WorkflowRepo}'
       Url: https://token.actions.githubusercontent.com
       ClientIdList:
         - sts.amazonaws.com
@@ -55,6 +110,13 @@ Resources:
   ExecRole:
     Type: AWS::IAM::Role
     Properties:
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:source'
+          Value: !Sub '${WorkflowOrg}/${WorkflowRepo}'
       RoleName: !Sub '${Prefix}-cfn-exec'
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
@@ -117,7 +179,7 @@ Resources:
               - Sid: LayerSourceRead
                 Effect: Allow
                 Action: s3:GetObject
-                Resource: !Sub 'arn:${AWS::Partition}:s3:::${TemplateBucket}/layers/*'
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-templates-${AWS::AccountId}-${AWS::Region}/layers/*'
               - Sid: SsmParameters
                 Effect: Allow
                 Action:
@@ -183,7 +245,7 @@ Resources:
             Resource: '*'
             Condition:
               StringNotLike:
-                cloudformation:TemplateUrl: !Sub 'https://${TemplateBucket}.s3.${AWS::Region}.amazonaws.com/stacks/*'
+                cloudformation:TemplateUrl: !Sub 'https://${Prefix}-templates-${AWS::AccountId}-${AWS::Region}.s3.${AWS::Region}.amazonaws.com/stacks/*'
           - Sid: ResourceTypesAllowlist
             Effect: Deny
             Action: cloudformation:CreateChangeSet
@@ -199,7 +261,7 @@ Resources:
           - Sid: ReadReviewedTemplates
             Effect: Allow
             Action: s3:GetObject
-            Resource: !Sub 'arn:${AWS::Partition}:s3:::${TemplateBucket}/stacks/*'
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-templates-${AWS::AccountId}-${AWS::Region}/stacks/*'
           - Sid: PassOnlyTheExecRole
             Effect: Allow
             Action: iam:PassRole
@@ -221,6 +283,13 @@ Resources:
   McpProposerRole:
     Type: AWS::IAM::Role
     Properties:
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:source'
+          Value: !Sub '${WorkflowOrg}/${WorkflowRepo}'
       RoleName: !Sub '${Prefix}-mcp-proposer'
       MaxSessionDuration: 3600
       ManagedPolicyArns:
@@ -236,6 +305,13 @@ Resources:
   WorkflowProposerRole:
     Type: AWS::IAM::Role
     Properties:
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:source'
+          Value: !Sub '${WorkflowOrg}/${WorkflowRepo}'
       RoleName: !Sub '${Prefix}-workflow-proposer'
       MaxSessionDuration: 3600
       ManagedPolicyArns:
@@ -247,7 +323,7 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: s3:PutObject
-                Resource: !Sub 'arn:${AWS::Partition}:s3:::${TemplateBucket}/stacks/*'
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-templates-${AWS::AccountId}-${AWS::Region}/stacks/*'
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -259,11 +335,18 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
                 token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}/${CallerRepo}:environment:${Prefix}-bootstrap-propose'
-                token.actions.githubusercontent.com:job_workflow_ref: !Sub '${GitHubOrg}/${WorkflowRepo}/.github/workflows/bootstrap-propose.yml@refs/tags/${WorkflowTag}'
+                token.actions.githubusercontent.com:job_workflow_ref: !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/bootstrap-propose.yml@refs/tags/${WorkflowTag}'
 
   ExecutorRole:
     Type: AWS::IAM::Role
     Properties:
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:source'
+          Value: !Sub '${WorkflowOrg}/${WorkflowRepo}'
       RoleName: !Sub '${Prefix}-workflow-executor'
       MaxSessionDuration: 3600
       Policies:
@@ -298,9 +381,11 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
                 token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}/${CallerRepo}:environment:${Prefix}-bootstrap-apply'
-                token.actions.githubusercontent.com:job_workflow_ref: !Sub '${GitHubOrg}/${WorkflowRepo}/.github/workflows/bootstrap-execute.yml@refs/tags/${WorkflowTag}'
+                token.actions.githubusercontent.com:job_workflow_ref: !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/bootstrap-execute.yml@refs/tags/${WorkflowTag}'
 
 Outputs:
+  TemplateBucketName:
+    Value: !Ref TemplateBucketResource
   ExecRoleArn:
     Value: !GetAtt ExecRole.Arn
   McpProposerRoleArn:
