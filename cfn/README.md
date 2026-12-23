@@ -24,7 +24,7 @@ Because change sets are created without capabilities, CloudFormation also refuse
 
 ## Parameters
 
-`Prefix`, `GitHubOrg`, `WorkflowRepo`, `CallerRepo`, `WorkflowTag`, `ProposerPrincipalArn`, `TemplateBucket`, `CreateOidcProvider`. There are no defaults tied to any project. Confirm before launch that the account has no existing GitHub OIDC provider when you pass `false`, and that the template bucket is versioned.
+`Prefix`, `GitHubOrg`, `WorkflowRepo`, `CallerRepo`, `WorkflowTag`, `ProposerPrincipalArn`, `CreateOidcProvider`. The stack creates its own private template bucket `<Prefix>-templates-<account>-<region>` (versioned, SSE-S3, public access blocked, TLS only, Retain). There are no defaults tied to any project. Confirm before launch that the account has no existing GitHub OIDC provider when you pass `false`,. Create the stack with termination protection on (`aws cloudformation create-stack --enable-termination-protection`, or `update-termination-protection` afterwards); it cannot be set from the template. Every resource carries `flowaxis:*` tags.
 
 ## Validate locally
 

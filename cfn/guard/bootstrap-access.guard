@@ -13,3 +13,14 @@ rule no_wildcard_principal {
     }
   }
 }
+
+rule template_bucket_private_versioned {
+  Resources.*[ Type == "AWS::S3::Bucket" ] {
+    DeletionPolicy == "Retain"
+    Properties.VersioningConfiguration.Status == "Enabled"
+    Properties.PublicAccessBlockConfiguration.BlockPublicAcls == true
+    Properties.PublicAccessBlockConfiguration.BlockPublicPolicy == true
+    Properties.PublicAccessBlockConfiguration.IgnorePublicAcls == true
+    Properties.PublicAccessBlockConfiguration.RestrictPublicBuckets == true
+  }
+}
