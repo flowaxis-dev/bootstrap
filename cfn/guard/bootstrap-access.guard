@@ -24,3 +24,21 @@ rule template_bucket_private_versioned {
     Properties.PublicAccessBlockConfiguration.RestrictPublicBuckets == true
   }
 }
+
+# A role whose name ends in -publish, -plan or -apply needs a permissions boundary.
+rule delivery_roles_have_a_boundary {
+  Resources.*[ Type == "AWS::IAM::Role" Properties.RoleName."Fn::Sub" == /-(publish|plan|apply)$/ ] {
+    Properties.PermissionsBoundary exists
+  }
+}
+
+# Every GitHub role is tied to one audience, subject, branch and workflow tag.
+rule github_trust_is_exact {
+  Resources.*[ Type == "AWS::IAM::Role" ].Properties.AssumeRolePolicyDocument.Statement[ Action == "sts:AssumeRoleWithWebIdentity" ] {
+    Condition.StringEquals.'token.actions.githubusercontent.com:aud' == "sts.amazonaws.com"
+    Condition.StringEquals.'token.actions.githubusercontent.com:sub' exists
+    Condition.StringEquals.'token.actions.githubusercontent.com:ref' exists
+    Condition.StringEquals.'token.actions.githubusercontent.com:job_workflow_ref' exists
+    Condition.StringLike not exists
+  }
+}
