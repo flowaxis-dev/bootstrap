@@ -73,8 +73,6 @@ class Template:
             return f"arn:aws:iam::{ACCOUNT}:role/{self.resolve(properties['RoleName'])}"
         if kind == "AWS::IAM::ManagedPolicy":
             return f"arn:aws:iam::{ACCOUNT}:policy/{self.resolve(properties['ManagedPolicyName'])}"
-        if kind == "AWS::KMS::Key":
-            return f"arn:aws:kms:{REGION}:{ACCOUNT}:key/{name}"
         if kind == "AWS::S3::Bucket":
             return f"arn:aws:s3:::{self.resolve(properties['BucketName'])}"
         raise ValueError(f"no ARN model for {kind}")
