@@ -4,3 +4,4 @@
 - Review private environment bindings, trust and boundaries separately before an authorized pilot.
 - Verify compatibility with Core and obtain publication approval before making a major ref available.
 - In review — Generic access bootstrap template and stack rules in `cfn/`. Next: confirm OIDC and CloudFormation condition keys in a disposable account, then request authorization to launch the access stack.
+- In review — Access template `v4` and per-application delivery roles. Next: launch in a real account after authorization and confirm the first OIDC login of each role.

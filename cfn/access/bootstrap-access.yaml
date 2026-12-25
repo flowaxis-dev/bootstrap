@@ -2,8 +2,8 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   Generic AWS access bootstrap, one stack per account. Creates a change-set-only
   proposer role, a no-IAM CloudFormation execution role and two GitHub OIDC roles
-  tied to immutable workflow tags. Also creates the private versioned template bucket. Name this stack <Prefix>-access so it is outside
-  the <Prefix>-bootstrap-* scope that these roles can manage.
+  tied to immutable workflow tags. Also creates the private versioned template,
+  state and artifact buckets. Name this stack <Prefix>-access so it is outside the <Prefix>-bootstrap-* scope that these roles can manage.
 
 Parameters:
   Prefix:
@@ -13,6 +13,10 @@ Parameters:
   GitHubOrg:
     Type: String
     AllowedPattern: '^[A-Za-z0-9-]{1,39}$'
+  GitHubOrgId:
+    Type: String
+    AllowedPattern: '^[1-9][0-9]{0,19}$'
+    Description: Numeric owner ID of GitHubOrg (gh api users/<org> --jq .id).
   WorkflowRepo:
     Type: String
     AllowedPattern: '^[A-Za-z0-9._-]{1,100}$'
@@ -24,7 +28,16 @@ Parameters:
   CallerRepo:
     Type: String
     AllowedPattern: '^[A-Za-z0-9._-]{1,100}$'
-    Description: Repository whose protected environments call those workflows.
+    Description: Repository whose environments call those workflows. It must use the immutable OIDC subject format.
+  CallerRepoId:
+    Type: String
+    AllowedPattern: '^[1-9][0-9]{0,19}$'
+    Description: Numeric ID of CallerRepo (gh api repos/<org>/<repo> --jq .id).
+  CallerRef:
+    Type: String
+    Default: refs/heads/main
+    AllowedPattern: '^refs/heads/[A-Za-z0-9._/-]{1,200}$'
+    Description: Only branch whose runs may assume the workflow roles.
   WorkflowTag:
     Type: String
     AllowedPattern: '^v[1-9][0-9]*$'
@@ -86,6 +99,102 @@ Resources:
             Resource:
               - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-templates-${AWS::AccountId}-${AWS::Region}'
               - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-templates-${AWS::AccountId}-${AWS::Region}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  StateBucketResource:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub '${Prefix}-tofu-state-${AWS::AccountId}-${AWS::Region}'
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:source'
+          Value: !Sub '${WorkflowOrg}/${WorkflowRepo}'
+
+  StateBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Bucket: !Ref StateBucketResource
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-tofu-state-${AWS::AccountId}-${AWS::Region}'
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-tofu-state-${AWS::AccountId}-${AWS::Region}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  ArtifactBucketResource:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub '${Prefix}-artifacts-${AWS::AccountId}-${AWS::Region}'
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:source'
+          Value: !Sub '${WorkflowOrg}/${WorkflowRepo}'
+
+  ArtifactBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Bucket: !Ref ArtifactBucketResource
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-artifacts-${AWS::AccountId}-${AWS::Region}'
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-artifacts-${AWS::AccountId}-${AWS::Region}/*'
             Condition:
               Bool:
                 aws:SecureTransport: 'false'
@@ -229,16 +338,20 @@ Resources:
         Statement:
           - Sid: ProposeOnly
             Effect: Allow
+            Action: cloudformation:CreateChangeSet
+            Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Prefix}-bootstrap-*/*'
+            Condition:
+              ArnEquals:
+                cloudformation:RoleArn: !GetAtt ExecRole.Arn
+          # Read actions do not send cloudformation:RoleArn, so they cannot share the condition above.
+          - Sid: ReadOwnStacks
+            Effect: Allow
             Action:
-              - cloudformation:CreateChangeSet
               - cloudformation:DescribeChangeSet
               - cloudformation:DescribeStacks
               - cloudformation:GetTemplateSummary
               - cloudformation:ListChangeSets
             Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Prefix}-bootstrap-*/*'
-            Condition:
-              ArnEquals:
-                cloudformation:RoleArn: !GetAtt ExecRole.Arn
           - Sid: TemplateOnlyFromReviewedPrefix
             Effect: Deny
             Action: cloudformation:CreateChangeSet
@@ -334,7 +447,8 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}/${CallerRepo}:environment:${Prefix}-bootstrap-propose'
+                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}@${GitHubOrgId}/${CallerRepo}@${CallerRepoId}:environment:${Prefix}-bootstrap-propose'
+                token.actions.githubusercontent.com:ref: !Ref CallerRef
                 token.actions.githubusercontent.com:job_workflow_ref: !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/bootstrap-propose.yml@refs/tags/${WorkflowTag}'
 
   ExecutorRole:
@@ -380,12 +494,17 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}/${CallerRepo}:environment:${Prefix}-bootstrap-apply'
+                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}@${GitHubOrgId}/${CallerRepo}@${CallerRepoId}:environment:${Prefix}-bootstrap-apply'
+                token.actions.githubusercontent.com:ref: !Ref CallerRef
                 token.actions.githubusercontent.com:job_workflow_ref: !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/bootstrap-execute.yml@refs/tags/${WorkflowTag}'
 
 Outputs:
   TemplateBucketName:
     Value: !Ref TemplateBucketResource
+  StateBucketName:
+    Value: !Ref StateBucketResource
+  ArtifactBucketName:
+    Value: !Ref ArtifactBucketResource
   ExecRoleArn:
     Value: !GetAtt ExecRole.Arn
   McpProposerRoleArn:

@@ -7,3 +7,7 @@ Initial preview on feature/offline-adapter for release/0.1.0. Two OpenTofu plan-
 ## 2026-12-22
 
 Draft generic AWS access bootstrap in `cfn/`: one access template, three example stack templates, two cfn-guard rule sets and negative fixtures. `tests/cfn/run.sh` passed locally with cfn-lint 1.64.0 and cfn-guard 3.4.0, and the check workflow now runs it. The IAM-role fixture and the missing-Retain fixture are rejected by the stack rules. Not deployed and not tested against an account. Launching the access stack creates IAM roles and needs separate authorization.
+
+## 2026-12-25
+
+Access template prepared for `v4`. The GitHub subject now carries the numeric organization and repository IDs and the trust requires the caller branch. The proposer read actions moved out of the statement conditioned on `cloudformation:RoleArn`: the service authorization reference lists that key for `CreateChangeSet` but not for `DescribeChangeSet`, `DescribeStacks` or `ListChangeSets`. State and artifact buckets added. New `cfn/access/lambda-app.yaml` with publish, plan and apply roles and the runtime boundary for one Lambda application. A guard rule requires audience, subject, branch and workflow tag on every GitHub role, with a negative fixture. `tests/cfn/run.sh` and the OpenTofu tests pass locally. Nothing was launched and no trust or permission was exercised in an account. `GitHubOrgId` and `CallerRepoId` are new required parameters for stacks created from `v3`.

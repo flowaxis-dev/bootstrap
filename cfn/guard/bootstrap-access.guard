@@ -24,3 +24,14 @@ rule template_bucket_private_versioned {
     Properties.PublicAccessBlockConfiguration.RestrictPublicBuckets == true
   }
 }
+
+# Every GitHub role is tied to one audience, subject, branch and workflow tag.
+rule github_trust_is_exact {
+  Resources.*[ Type == "AWS::IAM::Role" ].Properties.AssumeRolePolicyDocument.Statement[ Action == "sts:AssumeRoleWithWebIdentity" ] {
+    Condition.StringEquals.'token.actions.githubusercontent.com:aud' == "sts.amazonaws.com"
+    Condition.StringEquals.'token.actions.githubusercontent.com:sub' exists
+    Condition.StringEquals.'token.actions.githubusercontent.com:ref' exists
+    Condition.StringEquals.'token.actions.githubusercontent.com:job_workflow_ref' exists
+    Condition.StringLike not exists
+  }
+}

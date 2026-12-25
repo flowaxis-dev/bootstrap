@@ -13,7 +13,26 @@ Draft for review. Nothing here is applied by CI and nothing runs against AWS fro
 | `<Prefix>-workflow-executor` | GitHub OIDC, workflow `bootstrap-execute.yml` at `refs/tags/<WorkflowTag>` and environment `<Prefix>-bootstrap-apply` | Execute and read change sets on `<Prefix>-bootstrap-*` stacks. Cannot create, update or delete stacks. |
 | `<Prefix>-cfn-exec` | CloudFormation only | Create KMS keys and aliases, Lambda layer versions, plain SSM parameters and log groups under the prefix. Explicit deny on `iam:*`, `sts:AssumeRole`, `organizations:*`, `kms:ScheduleKeyDeletion` and `kms:DisableKey`. |
 
+Both GitHub roles accept only runs from `CallerRef` (default `refs/heads/main`) and the immutable subject format `repo:<org>@<org id>/<repo>@<repo id>:environment:<name>`, which GitHub uses for repositories created after 2026-07-15. An older repository has to opt in to that format first.
+
+The stack also creates two private, versioned buckets: `<Prefix>-tofu-state-<account>-<region>` and `<Prefix>-artifacts-<account>-<region>`.
+
 Because change sets are created without capabilities, CloudFormation also refuses any template that would create IAM resources.
+
+## One Lambda application
+
+`access/lambda-app.yaml` is launched once per application and account, as `<Prefix>-app-<App>`, after the access stack. It creates:
+
+| Name | Used by | What it can do |
+|---|---|---|
+| `<Prefix>-<App>-publish` | `cloud-aws` `lambda-publish.yml@<PublishTag>`, environment `<Environment>` | Create objects under `<App>/` in the artifact bucket without overwriting, and read them back. |
+| `<Prefix>-<App>-plan` | `iac-opentofu` `deploy.yml@<DeployTag>`, environment `<Environment>-plan` | Read the state, the artifact and the current function, role and log group. |
+| `<Prefix>-<App>-apply` | same workflow, environment `<Environment>` | Change only that function, its log group, its runtime role and its `invoke-*` policies. |
+| `<Prefix>-<App>-boundary` | runtime role `<Prefix>-<App>-runtime` | Own logs, own `/<Prefix>/<ParameterNamespace>/` parameters and own environment decryption. |
+
+Apply can write the runtime role only while it carries that boundary. It cannot attach policies or publish policy versions. There is no required human reviewer in the trust: whoever can merge to `AppRef` approves the change.
+
+No key ID of an AWS managed key is needed. Access to the Lambda environment is limited by the service and the function ARN in the encryption context.
 
 ## Rules the templates enforce
 
@@ -24,7 +43,7 @@ Because change sets are created without capabilities, CloudFormation also refuse
 
 ## Parameters
 
-`Prefix`, `GitHubOrg`, `WorkflowOrg`, `WorkflowRepo`, `CallerRepo`, `WorkflowTag`, `ProposerPrincipalArn`, `CreateOidcProvider`. The stack creates its own private template bucket `<Prefix>-templates-<account>-<region>` (versioned, SSE-S3, public access blocked, TLS only, Retain). There are no defaults tied to any project. Confirm before launch that the account has no existing GitHub OIDC provider when you pass `false`. Create the stack with termination protection on (`aws cloudformation create-stack --enable-termination-protection`, or `update-termination-protection` afterwards); it cannot be set from the template. Every resource carries `flowaxis:*` tags. Use WorkflowOrg=GitHubOrg with your own copy of the workflows, or point WorkflowOrg at a public organization to consume its reusable workflows by immutable tag; nothing runs in that organization, the code runs in your runners and your account.
+`Prefix`, `GitHubOrg`, `GitHubOrgId`, `WorkflowOrg`, `WorkflowRepo`, `CallerRepo`, `CallerRepoId`, `CallerRef`, `WorkflowTag`, `ProposerPrincipalArn`, `CreateOidcProvider`. The stack creates its own private template bucket `<Prefix>-templates-<account>-<region>` (versioned, SSE-S3, public access blocked, TLS only, Retain). There are no defaults tied to any project. Confirm before launch that the account has no existing GitHub OIDC provider when you pass `false`. Create the stack with termination protection on (`aws cloudformation create-stack --enable-termination-protection`, or `update-termination-protection` afterwards); it cannot be set from the template. Every resource carries `flowaxis:*` tags. Use WorkflowOrg=GitHubOrg with your own copy of the workflows, or point WorkflowOrg at a public organization to consume its reusable workflows by immutable tag; nothing runs in that organization, the code runs in your runners and your account.
 
 ## Validate locally
 
