@@ -6,3 +6,4 @@
 - In review — Generic access bootstrap template and stack rules in `cfn/`. Next: confirm OIDC and CloudFormation condition keys in a disposable account, then request authorization to launch the access stack.
 - In review — Access template `v4` and per-application delivery roles. Next: launch in a real account after authorization and confirm the first OIDC login of each role.
 - In review — Removal of customer managed KMS keys. Next: tag as `v5` after merge, together with `cloud-aws` `v5`.
+- In review — Complementary infrastructure per application. Next: run Access Analyzer and create one tagged resource of each service in a disposable account, then tag as `v6` after merge.
