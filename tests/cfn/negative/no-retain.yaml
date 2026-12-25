@@ -1,14 +1,8 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Negative fixture. KMS keys must keep Retain policies.
+Description: Negative fixture. Every resource must keep Retain policies.
 Resources:
-  Key:
-    Type: AWS::KMS::Key
+  Group:
+    Type: AWS::Logs::LogGroup
     Properties:
-      KeyPolicy:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Principal:
-              AWS: arn:aws:iam::123456789012:root
-            Action: 'kms:*'
-            Resource: '*'
+      LogGroupName: /fx/example
+      RetentionInDays: 30
