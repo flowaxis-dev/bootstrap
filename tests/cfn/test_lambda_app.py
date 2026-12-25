@@ -16,11 +16,11 @@ WORKFLOWS = {"PublishRole": ("cloud-aws", "lambda-publish.yml@refs/tags/v4", "pr
              "ApplyRole": ("iac-opentofu", "deploy.yml@refs/tags/v2", "prod")}
 
 
-def load(**changes):
+def load(region=REGION, **changes):
     values = dict(Prefix="fx", App="api", GitHubOrg="acme", GitHubOrgId="10", AppRepo="api", AppRepoId="20",
                   Environment="prod", WorkflowOrg="flowaxis-dev", PublishTag="v4", DeployTag="v2")
     values.update(changes)
-    return Template(ROOT / "cfn/access/lambda-app.yaml", values)
+    return Template(ROOT / "cfn/access/lambda-app.yaml", values, region)
 
 
 class DeliveryTests(unittest.TestCase):
@@ -57,7 +57,8 @@ class DeliveryTests(unittest.TestCase):
             self.check(False, "ApplyRole", action, resource.replace("api", "other"))
         self.check(False, "ApplyRole", "s3:DeleteObject", STATE)
         self.check(False, "ApplyRole", "s3:PutObject", ARTIFACT, **{"s3:if-none-match": "*"})
-        self.check(False, "ApplyRole", "lambda:AddPermission", FUNCTION, **{"lambda:Principal": "events.amazonaws.com"})
+        for principal in ("*", ACCOUNT, "ec2.amazonaws.com"):
+            self.check(False, "ApplyRole", "lambda:AddPermission", FUNCTION, **{"lambda:Principal": principal})
 
     def test_apply_cannot_escape_the_runtime_boundary(self):
         for action in ("iam:CreateRole", "iam:PutRolePolicy"):
@@ -94,14 +95,16 @@ class DeliveryTests(unittest.TestCase):
 
 
 class RuntimeTests(unittest.TestCase):
+    ALWAYS = {"OwnLogs", "OwnEnvironment", "UseOwnResources", "UseOwnTagged", "OwnMetrics", "OwnSecretEncryption"}
+
     def sids(self, template):
         return {s["Sid"] for s in template.managed(BOUNDARY)}
 
     def test_parameter_access_is_optional(self):
-        self.assertEqual(self.sids(load()), {"OwnLogs", "OwnEnvironment"})
+        self.assertEqual(self.sids(load()), self.ALWAYS)
         full = load(ParameterNamespace="api", WritableParameter="Counter")
-        self.assertEqual(self.sids(full), {"OwnLogs", "OwnEnvironment", "ReadOwnParameters", "OverwriteOneParameter",
-                                           "OwnParameterEncryption"})
+        self.assertEqual(self.sids(full), self.ALWAYS | {"ReadOwnParameters", "OverwriteOneParameter",
+                                                         "OwnParameterEncryption"})
         write = next(s for s in full.managed(BOUNDARY) if s["Sid"] == "OverwriteOneParameter")
         self.assertEqual(write["Resource"], f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/fx/api/Counter")
         with self.assertRaises(ValueError):
@@ -134,11 +137,15 @@ class RuntimeTests(unittest.TestCase):
                                              **{"kms:EncryptionContext:aws:lambda:FunctionArn": FUNCTION}))
 
     def test_managed_policies_fit_the_iam_limit(self):
-        template = load(Prefix="a" * 12, App="b" * 40, ParameterNamespace="c" * 40, WritableParameter="d" * 100)
+        # The longest names that the parameters accept, in a region with one of the longest names.
+        template = load(region="ap-southeast-1", Prefix="a" * 12, App="b" * 40, ParameterNamespace="c" * 40,
+                        WritableParameter="d" * 100, InvokePrincipal="events.amazonaws.com")
         for name, resource in template.resources.items():
             if resource["Type"] == "AWS::IAM::ManagedPolicy":
                 size = len(json.dumps(resource["Properties"]["PolicyDocument"], separators=(",", ":")))
                 self.assertLessEqual(size, 6144, name)
+            else:
+                self.assertLessEqual(len(resource["Properties"].get("ManagedPolicyArns", [])), 10, name)
 
 
 if __name__ == "__main__":
