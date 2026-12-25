@@ -28,16 +28,19 @@ Because change sets are created without capabilities, CloudFormation also refuse
 | `<Prefix>-<App>-publish` | `cloud-aws` `lambda-publish.yml@<PublishTag>`, environment `<Environment>` | Create objects under `<App>/` in the artifact bucket without overwriting, and read them back. |
 | `<Prefix>-<App>-plan` | `iac-opentofu` `deploy.yml@<DeployTag>`, environment `<Environment>-plan` | Read the state, the artifact and the current function, role and log group. |
 | `<Prefix>-<App>-apply` | same workflow, environment `<Environment>` | Change only that function, its log group, its runtime role and its `invoke-*` policies. |
-| `<Prefix>-<App>-boundary` | runtime role `<Prefix>-<App>-runtime` | Own logs, own `/<Prefix>/<ParameterNamespace>/` parameters and own environment decryption. |
+| `<Prefix>-<App>-boundary` | runtime role `<Prefix>-<App>-runtime` | Own logs and own environment decryption. With `ParameterNamespace`, also read `/<Prefix>/<ParameterNamespace>/` and overwrite only `WritableParameter`. |
+| `<Prefix>-<App>-delivery-boundary` | the three roles above | Upper limit: this application's objects, function, log group and runtime role. Denies widening any identity. |
 
-Apply can write the runtime role only while it carries that boundary. It cannot attach policies or publish policy versions. There is no required human reviewer in the trust: whoever can merge to `AppRef` approves the change.
+Apply can write the runtime role only while it carries that boundary. It cannot attach policies or publish policy versions. The trust itself cannot require a human reviewer: that gate is in `deploy.yml`, whose tag the trust pins.
 
 No key ID of an AWS managed key is needed. Access to the Lambda environment is limited by the service and the function ARN in the encryption context.
 
 ## Rules the templates enforce
 
-- Workflows are referenced by immutable `vN` tags. Immutability comes from the `immutable-version-tags` rulesets, so a tag in a trust policy is as fixed as a commit.
+- Workflows are referenced by immutable `vN` or `vN.N.N` tags. Immutability comes from the `immutable-version-tags` rulesets, so a tag in a trust policy is as fixed as a commit.
 - Every managed resource keeps `DeletionPolicy` and `UpdateReplacePolicy` set to `Retain`.
+- `cloudformation:RoleArn` conditions only `CreateChangeSet`. The other proposer actions never send that key.
+- A change set must declare its resource types. Pair this template with a `bootstrap-propose.yml` that passes `--resource-types`: the tags `v2` and `v3` of `cloud-aws` do not, and this policy denies them.
 - The access stack is outside the `<Prefix>-bootstrap-*` scope, so the pipeline cannot change its own trust.
 - SSM `SecureString` is not created here because CloudFormation cannot create it.
 
@@ -52,8 +55,10 @@ pip install cfn-lint==1.64.0   # plus cfn-guard 3.4.0 on PATH
 bash tests/cfn/run.sh
 ```
 
+`tests/cfn/test_*.py` resolve the templates and evaluate requests against their policies, boundaries and trusts. They model the documented condition keys. They are not IAM and do not replace Access Analyzer.
+
 The negative fixtures in `tests/cfn/negative/` must fail the stack rules: one contains an IAM role, the other omits `Retain`.
 
 ## Limits
 
-Not tested against a real account. The OIDC `job_workflow_ref` condition and the `cloudformation:*` condition keys should be confirmed in a disposable account before first use. Creating the access stack creates IAM roles and needs a separate authorization.
+Not tested against a real account, and the policies were not run through IAM Access Analyzer. The OIDC `job_workflow_ref` condition and the `cloudformation:*` condition keys should be confirmed in a disposable account before first use. Creating the access stack creates IAM roles and needs a separate authorization.

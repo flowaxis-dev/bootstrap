@@ -40,8 +40,8 @@ Parameters:
     Description: Only branch whose runs may assume the workflow roles.
   WorkflowTag:
     Type: String
-    AllowedPattern: '^v[1-9][0-9]*$'
-    Description: Immutable major tag of the workflow repository, for example v1.
+    AllowedPattern: '^v[1-9][0-9]*(\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?$'
+    Description: Immutable tag of the workflow repository, exactly as the caller pins it, for example v4 or v1.2.0.
   ProposerPrincipalArn:
     Type: String
     AllowedPattern: '^arn:aws[a-z-]*:iam::[0-9]{12}:(role|user)/.+$'
@@ -359,6 +359,14 @@ Resources:
             Condition:
               StringNotLike:
                 cloudformation:TemplateUrl: !Sub 'https://${Prefix}-templates-${AWS::AccountId}-${AWS::Region}.s3.${AWS::Region}.amazonaws.com/stacks/*'
+          # ForAnyValue does not match an absent key, so a missing list needs its own deny.
+          - Sid: ResourceTypesRequired
+            Effect: Deny
+            Action: cloudformation:CreateChangeSet
+            Resource: '*'
+            Condition:
+              'Null':
+                cloudformation:ResourceTypes: 'true'
           - Sid: ResourceTypesAllowlist
             Effect: Deny
             Action: cloudformation:CreateChangeSet

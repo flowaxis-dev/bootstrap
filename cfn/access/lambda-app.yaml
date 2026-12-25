@@ -16,12 +16,19 @@ Parameters:
     Description: Lambda function name. Also the state and artifact key prefix. Prefix and App together must have at most 55 characters.
   ParameterNamespace:
     Type: String
-    AllowedPattern: '^[a-z][a-z0-9-]{1,39}$'
-    Description: The function may read and overwrite only /<Prefix>/<ParameterNamespace>/MachineState.
+    Default: ''
+    AllowedPattern: '^$|^[a-z][a-z0-9-]{1,39}$'
+    Description: Optional. The function may read only /<Prefix>/<ParameterNamespace>/*. Empty means no parameter access.
+  WritableParameter:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9_.-]{1,100}$'
+    Description: Optional. The single parameter of that namespace that the function may overwrite.
   ParameterKeyArn:
     Type: String
-    AllowedPattern: '^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-f0-9-]{36}$'
-    Description: KMS key that encrypts that parameter.
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-f0-9-]{36}$'
+    Description: Optional. KMS key that encrypts those parameters.
   GitHubOrg:
     Type: String
     AllowedPattern: '^[A-Za-z0-9-]{1,39}$'
@@ -49,19 +56,30 @@ Parameters:
     Description: Organization that owns the cloud-aws and iac-opentofu workflow repositories.
   PublishTag:
     Type: String
-    AllowedPattern: '^v[1-9][0-9]*$'
+    AllowedPattern: '^v[1-9][0-9]*(\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?$'
     Description: Immutable cloud-aws tag that contains lambda-publish.yml.
   DeployTag:
     Type: String
-    AllowedPattern: '^v[1-9][0-9]*$'
+    AllowedPattern: '^v[1-9][0-9]*(\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?$'
     Description: Immutable iac-opentofu tag that contains deploy.yml.
   InvokePrincipal:
     Type: String
     Default: ''
     AllowedPattern: '^$|^[a-z0-9-]+(\.[a-z0-9-]+)+$'
-    Description: Optional service principal that Apply may allow to invoke the function, for example alexa-connectedhome.amazon.com.
+    Description: Optional service principal that Apply may allow to invoke the function, for example events.amazonaws.com.
+
+Rules:
+  ParameterOptionsNeedNamespace:
+    Assertions:
+      - Assert: !Or
+          - !Not [!Equals [!Ref ParameterNamespace, '']]
+          - !And [!Equals [!Ref WritableParameter, ''], !Equals [!Ref ParameterKeyArn, '']]
+        AssertDescription: Set ParameterNamespace when WritableParameter or ParameterKeyArn is set.
 
 Conditions:
+  HasParameters: !Not [!Equals [!Ref ParameterNamespace, '']]
+  HasWritableParameter: !Not [!Equals [!Ref WritableParameter, '']]
+  HasParameterKey: !Not [!Equals [!Ref ParameterKeyArn, '']]
   HasInvokePrincipal: !Not [!Equals [!Ref InvokePrincipal, '']]
 
 Resources:
@@ -77,26 +95,35 @@ Resources:
             Effect: Allow
             Action: [logs:CreateLogStream, logs:PutLogEvents]
             Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${App}:log-stream:*'
-          - Sid: ReadOwnParameters
-            Effect: Allow
-            Action: ssm:GetParameter
-            Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/*'
-          - Sid: OverwriteMachineState
-            Effect: Allow
-            Action: ssm:PutParameter
-            Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/MachineState'
-            Condition:
-              StringEquals:
-                ssm:Overwrite: 'true'
-          - Sid: OwnParameterEncryption
-            Effect: Allow
-            Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
-            Resource: !Ref ParameterKeyArn
-            Condition:
-              StringEquals:
-                kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
-              StringLike:
-                kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/*'
+          - !If
+            - HasParameters
+            - Sid: ReadOwnParameters
+              Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/*'
+            - !Ref AWS::NoValue
+          - !If
+            - HasWritableParameter
+            - Sid: OverwriteOneParameter
+              Effect: Allow
+              Action: ssm:PutParameter
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/${WritableParameter}'
+              Condition:
+                StringEquals:
+                  ssm:Overwrite: 'true'
+            - !Ref AWS::NoValue
+          - !If
+            - HasParameterKey
+            - Sid: OwnParameterEncryption
+              Effect: Allow
+              Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
+              Resource: !Ref ParameterKeyArn
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+                StringLike:
+                  kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/*'
+            - !Ref AWS::NoValue
           # Lambda decrypts the environment variables with the runtime role. The context, not a key ID, limits this.
           - Sid: OwnEnvironment
             Effect: Allow
@@ -106,10 +133,86 @@ Resources:
               StringEquals:
                 kms:EncryptionContext:aws:lambda:FunctionArn: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}'
 
+  # Upper limit for the publish, plan and apply roles, whatever policy they get later.
+  DeliveryBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Prefix}-${App}-delivery-boundary'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OwnObjects
+            Effect: Allow
+            Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-artifacts-${AWS::AccountId}-${AWS::Region}/${App}/*'
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-tofu-state-${AWS::AccountId}-${AWS::Region}/${App}/*'
+          - Sid: ReleaseLock
+            Effect: Allow
+            Action: s3:DeleteObject
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-tofu-state-${AWS::AccountId}-${AWS::Region}/${App}/*.tflock'
+          - Sid: ListState
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-tofu-state-${AWS::AccountId}-${AWS::Region}'
+          - Sid: OwnFunction
+            Effect: Allow
+            Action: lambda:*
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}:*'
+          - Sid: ReadLayers
+            Effect: Allow
+            Action: lambda:GetLayerVersion
+            Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${Prefix}-*:*'
+          - Sid: KeysThroughLambda
+            Effect: Allow
+            Action: [kms:CreateGrant, kms:Decrypt, kms:DescribeKey, kms:Encrypt]
+            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub 'lambda.${AWS::Region}.amazonaws.com'
+          - Sid: ListLogGroups
+            Effect: Allow
+            Action: logs:DescribeLogGroups
+            Resource: '*'
+          - Sid: OwnLogGroup
+            Effect: Allow
+            Action: logs:*
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${App}'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${App}:*'
+          - Sid: RuntimeIdentity
+            Effect: Allow
+            Action: iam:*
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-${App}-runtime'
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-${App}-invoke-*'
+          - Sid: ReadOwnPolicies
+            Effect: Allow
+            Action: [iam:GetPolicy, iam:GetPolicyVersion, iam:ListPolicyVersions]
+            Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-${App}-*'
+          - Sid: RuntimeKeepsItsBoundary
+            Effect: Deny
+            Action: [iam:CreateRole, iam:PutRolePolicy, iam:AttachRolePolicy, iam:PutRolePermissionsBoundary]
+            Resource: '*'
+            Condition:
+              ArnNotEquals:
+                iam:PermissionsBoundary: !Ref RuntimeBoundary
+          - Sid: NeverWidenIdentity
+            Effect: Deny
+            Action:
+              - iam:CreatePolicyVersion
+              - iam:DeleteRolePermissionsBoundary
+              - iam:SetDefaultPolicyVersion
+              - iam:UpdateAssumeRolePolicy
+            Resource: '*'
+
   PublishRole:
     Type: AWS::IAM::Role
     Properties:
       RoleName: !Sub '${Prefix}-${App}-publish'
+      PermissionsBoundary: !Ref DeliveryBoundary
       MaxSessionDuration: 3600
       Tags:
         - Key: 'flowaxis:prefix'
@@ -139,8 +242,8 @@ Resources:
                 Action: s3:PutObject
                 Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-artifacts-${AWS::AccountId}-${AWS::Region}/${App}/*'
                 Condition:
-                  StringEquals:
-                    s3:if-none-match: '*'
+                  'Null':
+                    s3:if-none-match: 'false'
               - Sid: Readback
                 Effect: Allow
                 Action: [s3:GetObject, s3:GetObjectVersion]
@@ -225,6 +328,7 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       RoleName: !Sub '${Prefix}-${App}-plan'
+      PermissionsBoundary: !Ref DeliveryBoundary
       MaxSessionDuration: 3600
       Tags:
         - Key: 'flowaxis:prefix'
@@ -250,6 +354,7 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       RoleName: !Sub '${Prefix}-${App}-apply'
+      PermissionsBoundary: !Ref DeliveryBoundary
       MaxSessionDuration: 3600
       Tags:
         - Key: 'flowaxis:prefix'

@@ -25,6 +25,13 @@ rule template_bucket_private_versioned {
   }
 }
 
+# Delivery roles are recognized by the workflows they trust, so a new one cannot skip the boundary.
+rule delivery_roles_have_a_boundary {
+  Resources.*[ Type == "AWS::IAM::Role" Properties.RoleName."Fn::Sub" == /-(publish|plan|apply)$/ ] {
+    Properties.PermissionsBoundary exists
+  }
+}
+
 # Every GitHub role is tied to one audience, subject, branch and workflow tag.
 rule github_trust_is_exact {
   Resources.*[ Type == "AWS::IAM::Role" ].Properties.AssumeRolePolicyDocument.Statement[ Action == "sts:AssumeRoleWithWebIdentity" ] {

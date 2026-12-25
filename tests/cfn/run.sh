@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Offline static validation for the CloudFormation templates. Needs cfn-lint and cfn-guard on PATH.
+# Offline static validation for the CloudFormation templates. Needs cfn-lint and cfn-guard on PATH,
+# and a python3 that can import yaml (cfn-lint installs it).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 cfn-lint cfn/access/*.yaml cfn/stacks/*.yaml tests/cfn/negative/no-retain.yaml
@@ -21,4 +22,5 @@ for bad in tests/cfn/negative-access/*.yaml; do
     exit 1
   fi
 done
+python3 -m unittest discover -s tests/cfn
 echo "cfn validation ok"
