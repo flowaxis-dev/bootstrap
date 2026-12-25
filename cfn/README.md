@@ -25,7 +25,7 @@ Because change sets are created without capabilities, CloudFormation also refuse
 
 | Name | Used by | What it can do |
 |---|---|---|
-| `<Prefix>-<App>-publish` | `cloud-aws` `lambda-publish.yml@<PublishTag>`, environment `<Environment>` | Create objects under `<App>/` in the artifact bucket without overwriting, and read them back. |
+| `<Prefix>-<App>-publish` | `cloud-aws` `lambda-publish.yml@<PublishTag>`, environment `<Environment>-publish` | Create objects under `<App>/` in the artifact bucket without overwriting, and read them back. |
 | `<Prefix>-<App>-plan` | `iac-opentofu` `deploy.yml@<DeployTag>`, environment `<Environment>-plan` | Read the state, the artifact and the current function, role and log group. |
 | `<Prefix>-<App>-apply` | same workflow, environment `<Environment>` | Change only that function, its log group, its runtime role and its `invoke-*` policies. |
 | `<Prefix>-<App>-boundary` | runtime role `<Prefix>-<App>-runtime` | Own logs and own environment decryption. With `ParameterNamespace`, also read `/<Prefix>/<ParameterNamespace>/` and overwrite only `WritableParameter`. |

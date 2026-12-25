@@ -25,7 +25,7 @@ rule template_bucket_private_versioned {
   }
 }
 
-# Delivery roles are recognized by the workflows they trust, so a new one cannot skip the boundary.
+# A role whose name ends in -publish, -plan or -apply needs a permissions boundary.
 rule delivery_roles_have_a_boundary {
   Resources.*[ Type == "AWS::IAM::Role" Properties.RoleName."Fn::Sub" == /-(publish|plan|apply)$/ ] {
     Properties.PermissionsBoundary exists

@@ -11,7 +11,7 @@ FUNCTION = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:api"
 RUNTIME = f"arn:aws:iam::{ACCOUNT}:role/fx-api-runtime"
 BOUNDARY = f"arn:aws:iam::{ACCOUNT}:policy/fx-api-boundary"
 KEY = f"arn:aws:kms:{REGION}:{ACCOUNT}:key/00000000-0000-0000-0000-000000000000"
-WORKFLOWS = {"PublishRole": ("cloud-aws", "lambda-publish.yml@refs/tags/v4", "prod"),
+WORKFLOWS = {"PublishRole": ("cloud-aws", "lambda-publish.yml@refs/tags/v4", "prod-publish"),
              "PlanRole": ("iac-opentofu", "deploy.yml@refs/tags/v2", "prod-plan"),
              "ApplyRole": ("iac-opentofu", "deploy.yml@refs/tags/v2", "prod")}
 
