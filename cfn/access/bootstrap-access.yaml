@@ -13,6 +13,16 @@ Parameters:
   GitHubOrg:
     Type: String
     AllowedPattern: '^[A-Za-z0-9-]{1,39}$'
+  GitHubOrgId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^[0-9]{0,20}$'
+    Description: Numeric id of GitHubOrg. Set it with CallerRepoId when the caller uses immutable OIDC subjects, the default for repositories created, renamed or transferred after 2026-07-15.
+  CallerRepoId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^[0-9]{0,20}$'
+    Description: Numeric id of CallerRepo. Leave both ids empty only for a caller that still sends name-only subjects.
   WorkflowRepo:
     Type: String
     AllowedPattern: '^[A-Za-z0-9._-]{1,100}$'
@@ -27,8 +37,8 @@ Parameters:
     Description: Repository whose protected environments call those workflows.
   WorkflowTag:
     Type: String
-    AllowedPattern: '^v[1-9][0-9]*$'
-    Description: Immutable major tag of the workflow repository, for example v1.
+    AllowedPattern: '^v[1-9][0-9]*(\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?$'
+    Description: Immutable tag of the workflow repository, exactly as the caller pins it, for example v4 or v1.2.0.
   ProposerPrincipalArn:
     Type: String
     AllowedPattern: '^arn:aws[a-z-]*:iam::[0-9]{12}:(role|user)/.+$'
@@ -38,8 +48,17 @@ Parameters:
     AllowedValues: ['true', 'false']
     Description: Use true only if the account has no token.actions.githubusercontent.com provider.
 
+Rules:
+  SubjectIdsTogether:
+    Assertions:
+      - Assert: !Or
+          - !And [!Equals [!Ref GitHubOrgId, ''], !Equals [!Ref CallerRepoId, '']]
+          - !And [!Not [!Equals [!Ref GitHubOrgId, '']], !Not [!Equals [!Ref CallerRepoId, '']]]
+        AssertDescription: Set GitHubOrgId and CallerRepoId together, or leave both empty.
+
 Conditions:
   CreateProvider: !Equals [!Ref CreateOidcProvider, 'true']
+  NameOnlySubject: !Equals [!Ref CallerRepoId, '']
 
 Resources:
   TemplateBucketResource:
@@ -229,16 +248,20 @@ Resources:
         Statement:
           - Sid: ProposeOnly
             Effect: Allow
+            Action: cloudformation:CreateChangeSet
+            Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Prefix}-bootstrap-*/*'
+            Condition:
+              ArnEquals:
+                cloudformation:RoleArn: !GetAtt ExecRole.Arn
+          # Only CreateChangeSet carries cloudformation:RoleArn. A read that requires it is always denied.
+          - Sid: ReadProposals
+            Effect: Allow
             Action:
-              - cloudformation:CreateChangeSet
               - cloudformation:DescribeChangeSet
               - cloudformation:DescribeStacks
               - cloudformation:GetTemplateSummary
               - cloudformation:ListChangeSets
             Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Prefix}-bootstrap-*/*'
-            Condition:
-              ArnEquals:
-                cloudformation:RoleArn: !GetAtt ExecRole.Arn
           - Sid: TemplateOnlyFromReviewedPrefix
             Effect: Deny
             Action: cloudformation:CreateChangeSet
@@ -246,6 +269,14 @@ Resources:
             Condition:
               StringNotLike:
                 cloudformation:TemplateUrl: !Sub 'https://${Prefix}-templates-${AWS::AccountId}-${AWS::Region}.s3.${AWS::Region}.amazonaws.com/stacks/*'
+          # ForAnyValue does not match an absent key, so a missing list needs its own deny.
+          - Sid: ResourceTypesRequired
+            Effect: Deny
+            Action: cloudformation:CreateChangeSet
+            Resource: '*'
+            Condition:
+              'Null':
+                cloudformation:ResourceTypes: 'true'
           - Sid: ResourceTypesAllowlist
             Effect: Deny
             Action: cloudformation:CreateChangeSet
@@ -334,7 +365,10 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}/${CallerRepo}:environment:${Prefix}-bootstrap-propose'
+                token.actions.githubusercontent.com:sub: !If
+                  - NameOnlySubject
+                  - !Sub 'repo:${GitHubOrg}/${CallerRepo}:environment:${Prefix}-bootstrap-propose'
+                  - !Sub 'repo:${GitHubOrg}@${GitHubOrgId}/${CallerRepo}@${CallerRepoId}:environment:${Prefix}-bootstrap-propose'
                 token.actions.githubusercontent.com:job_workflow_ref: !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/bootstrap-propose.yml@refs/tags/${WorkflowTag}'
 
   ExecutorRole:
@@ -380,7 +414,10 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}/${CallerRepo}:environment:${Prefix}-bootstrap-apply'
+                token.actions.githubusercontent.com:sub: !If
+                  - NameOnlySubject
+                  - !Sub 'repo:${GitHubOrg}/${CallerRepo}:environment:${Prefix}-bootstrap-apply'
+                  - !Sub 'repo:${GitHubOrg}@${GitHubOrgId}/${CallerRepo}@${CallerRepoId}:environment:${Prefix}-bootstrap-apply'
                 token.actions.githubusercontent.com:job_workflow_ref: !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/bootstrap-execute.yml@refs/tags/${WorkflowTag}'
 
 Outputs:
