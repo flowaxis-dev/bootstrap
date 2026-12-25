@@ -43,7 +43,7 @@ ACCOUNT, REGION = "111122223333", "us-east-1"
 
 
 class Template:
-    def __init__(self, path, parameters):
+    def __init__(self, path, parameters, region=REGION):
         with open(path, encoding="utf-8") as handle:
             self.raw = yaml.load(handle, Loader)
         declared = self.raw["Parameters"]
@@ -52,12 +52,13 @@ class Template:
         if set(self.values) != set(declared):
             raise ValueError(f"parameters differ: {set(self.values) ^ set(declared)}")
         for name, value in self.values.items():
+            # CloudFormation evaluates Java patterns. This subset reads the same in Python.
             pattern = declared[name].get("AllowedPattern")
             if pattern and not re.fullmatch(pattern, value):
                 raise ValueError(f"{name} does not match its pattern")
             if value not in declared[name].get("AllowedValues", [value]):
                 raise ValueError(f"{name} is not an allowed value")
-        self.values.update({"AWS::AccountId": ACCOUNT, "AWS::Region": REGION, "AWS::Partition": "aws"})
+        self.values.update({"AWS::AccountId": ACCOUNT, "AWS::Region": region, "AWS::Partition": "aws"})
         for rule in self.raw.get("Rules", {}).values():
             for item in rule["Assertions"]:
                 if not self.resolve(item["Assert"]):
@@ -169,6 +170,11 @@ def conditions(block, context):
                 matched = not present or not any(like(actual, w) for w in wanted)
             elif operator == "ForAnyValue:StringNotLike":
                 matched = present and any(not any(like(a, w) for w in wanted) for a in actual)
+            elif operator == "ForAnyValue:StringEqualsIgnoreCase":
+                matched = present and any(a.lower() == w.lower() for a in actual for w in wanted)
+            elif operator == "ForAllValues:StringLike":
+                # IAM treats a missing key as an empty set, which matches.
+                matched = all(any(like(a, w) for w in wanted) for a in actual or [])
             else:
                 raise ValueError(f"unsupported operator {operator}")
             if not matched:

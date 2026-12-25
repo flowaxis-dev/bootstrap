@@ -12,18 +12,19 @@ Parameters:
     Description: Same prefix as the <Prefix>-access stack.
   App:
     Type: String
-    AllowedPattern: '^[a-z][a-z0-9-]{1,39}$'
-    Description: Lambda function name. Also the state and artifact key prefix. Prefix and App together must have at most 55 characters.
+    # The refused first words name resources of the <Prefix>-access stack, such as <Prefix>-cfn-exec.
+    AllowedPattern: '^(?!(artifacts|bootstrap|cfn|delivery|iam|layer|mcp|propose|roles|runtime|templates|tofu|workflow)(-|$))[a-z][a-z0-9-]{1,39}$'
+    Description: Lambda function name. It also owns every resource named <Prefix>-<App> or <Prefix>-<App>-*, so no other App may start with <App>-. Also the state and artifact key prefix. Prefix and App together must have at most 55 characters.
   ParameterNamespace:
     Type: String
     Default: ''
     AllowedPattern: '^$|^[a-z][a-z0-9-]{1,39}$'
-    Description: Optional. The function may read only /<Prefix>/<ParameterNamespace>/*. Empty means no parameter access.
+    Description: Optional. The application owns /<Prefix>/<ParameterNamespace>/*. Empty means no parameter access.
   WritableParameter:
     Type: String
     Default: ''
     AllowedPattern: '^$|^[A-Za-z0-9_.-]{1,100}$'
-    Description: Optional. The single parameter of that namespace that the function may overwrite.
+    Description: Optional. The single parameter of that namespace that the function may overwrite. Plan and Apply can never read or change it.
   GitHubOrg:
     Type: String
     AllowedPattern: '^[A-Za-z0-9-]{1,39}$'
@@ -61,7 +62,7 @@ Parameters:
     Type: String
     Default: ''
     AllowedPattern: '^$|^[a-z0-9-]+(\.[a-z0-9-]+)+$'
-    Description: Optional service principal that Apply may allow to invoke the function, for example events.amazonaws.com.
+    Description: Optional. One more service principal that Apply may allow to invoke <App>, besides the services of this template.
 
 Rules:
   ParameterOptionsNeedNamespace:
@@ -88,7 +89,12 @@ Resources:
           - Sid: OwnLogs
             Effect: Allow
             Action: [logs:CreateLogStream, logs:PutLogEvents]
-            Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${App}:log-stream:*'
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${App}:log-stream:*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Prefix}-${App}:log-stream:*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Prefix}-${App}:log-stream:*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Prefix}-${App}-*'
           - !If
             - HasParameters
             - Sid: ReadOwnParameters
@@ -125,8 +131,71 @@ Resources:
             Action: kms:Decrypt
             Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
             Condition:
+              StringLike:
+                kms:EncryptionContext:aws:lambda:FunctionArn:
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}-*'
+          # Use of the application's own resources. The policy of each role decides what it really gets.
+          - Sid: UseOwnResources
+            Effect: Allow
+            Action: [dynamodb:*Item, dynamodb:DescribeStream, dynamodb:DescribeTable, dynamodb:GetRecords, dynamodb:GetShardIterator,
+              dynamodb:PartiQL*, dynamodb:Query, dynamodb:Scan, events:PutEvents, lambda:InvokeFunction, s3:AbortMultipartUpload, s3:DeleteObject,
+              s3:GetObject, s3:GetObjectVersion, s3:ListBucket, s3:PutObject, secretsmanager:DescribeSecret, secretsmanager:GetSecretValue,
+              secretsmanager:PutSecretValue, sns:Publish, sqs:ChangeMessageVisibility, sqs:DeleteMessage, sqs:GetQueue*, sqs:ReceiveMessage,
+              sqs:SendMessage, states:DescribeExecution, states:StartExecution, states:StartSyncExecution, states:StopExecution]
+            Resource:
+              - !Sub 'arn:*:dynamodb:*:${AWS::AccountId}:table/${Prefix}-${App}'
+              - !Sub 'arn:*:dynamodb:*:${AWS::AccountId}:table/${Prefix}-${App}/*'
+              - !Sub 'arn:*:dynamodb:*:${AWS::AccountId}:table/${Prefix}-${App}-*'
+              - !Sub 'arn:*:events:*:${AWS::AccountId}:event-bus/${Prefix}-${App}'
+              - !Sub 'arn:*:events:*:${AWS::AccountId}:event-bus/${Prefix}-${App}-*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${App}'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${App}:*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${App}'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${App}:*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${App}-*'
+              - !Sub 'arn:*:s3:::${Prefix}-${App}'
+              - !Sub 'arn:*:s3:::${Prefix}-${App}/*'
+              - !Sub 'arn:*:s3:::${Prefix}-${App}-*'
+              - !Sub 'arn:*:secretsmanager:*:${AWS::AccountId}:secret:${Prefix}-${App}'
+              - !Sub 'arn:*:secretsmanager:*:${AWS::AccountId}:secret:${Prefix}-${App}-*'
+              - !Sub 'arn:*:sns:*:${AWS::AccountId}:${Prefix}-${App}'
+              - !Sub 'arn:*:sns:*:${AWS::AccountId}:${Prefix}-${App}-*'
+              - !Sub 'arn:*:sqs:*:${AWS::AccountId}:${Prefix}-${App}'
+              - !Sub 'arn:*:sqs:*:${AWS::AccountId}:${Prefix}-${App}-*'
+              - !Sub 'arn:*:states:*:${AWS::AccountId}:stateMachine:${Prefix}-${App}'
+              - !Sub 'arn:*:states:*:${AWS::AccountId}:stateMachine:${Prefix}-${App}-*'
+              - !Sub 'arn:*:states:*:${AWS::AccountId}:execution:${Prefix}-${App}:*'
+              - !Sub 'arn:*:states:*:${AWS::AccountId}:execution:${Prefix}-${App}-*'
+          - Sid: UseOwnTagged
+            Effect: Allow
+            Action: [cloudfront:CreateInvalidation, cognito-idp:Admin*, cognito-idp:DescribeUserPool*, cognito-idp:ListUsers*]
+            Resource: '*'
+            Condition:
               StringEquals:
-                kms:EncryptionContext:aws:lambda:FunctionArn: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}'
+                'aws:ResourceTag/flowaxis:app': !Ref App
+          - Sid: OwnMetrics
+            Effect: Allow
+            Action: cloudwatch:PutMetricData
+            Resource: '*'
+            Condition:
+              StringLike:
+                cloudwatch:namespace:
+                  - !Sub '${Prefix}-${App}'
+                  - !Sub '${Prefix}-${App}-*'
+                  - !Sub '${Prefix}-${App}/*'
+          - Sid: OwnSecretEncryption
+            Effect: Allow
+            Action: [kms:Decrypt, kms:GenerateDataKey]
+            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub 'secretsmanager.${AWS::Region}.amazonaws.com'
+              StringLike:
+                kms:EncryptionContext:SecretARN:
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}-*'
 
   # Upper limit for the publish, plan and apply roles, whatever policy they get later.
   DeliveryBoundary:
@@ -150,58 +219,133 @@ Resources:
             Effect: Allow
             Action: s3:ListBucket
             Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-tofu-state-${AWS::AccountId}-${AWS::Region}'
-          - Sid: OwnFunction
+          # Wide on purpose, to fit the 6144 characters. The policies below name the actions and the resources of these services.
+          - Sid: Services
             Effect: Allow
-            Action: lambda:*
+            Action: [cloudwatch:*, dynamodb:*, events:*, logs:*, scheduler:*, secretsmanager:*, sns:*, sqs:*, states:*]
+            Resource: '*'
+          # State, artifact and template buckets, functions and roles of others stay out of reach of any policy.
+          - Sid: OwnNames
+            Effect: Allow
+            Action: [iam:*, lambda:*, s3:*]
             Resource:
-              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}'
-              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}:*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${App}'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${App}:*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${App}'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${App}:*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${App}-*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:layer:${Prefix}-${App}'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:layer:${Prefix}-${App}:*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:layer:${Prefix}-${App}-*'
+              - !Sub 'arn:*:s3:::${Prefix}-${App}'
+              - !Sub 'arn:*:s3:::${Prefix}-${App}-*'
+              - !Sub 'arn:*:s3:::${Prefix}-${App}/*'
+              - !Sub 'arn:*:iam::${AWS::AccountId}:role/${Prefix}-${App}'
+              - !Sub 'arn:*:iam::${AWS::AccountId}:role/${Prefix}-${App}-*'
+              - !Sub 'arn:*:iam::${AWS::AccountId}:policy/${Prefix}-${App}'
+              - !Sub 'arn:*:iam::${AWS::AccountId}:policy/${Prefix}-${App}-*'
+          - !If
+            - HasParameters
+            - Sid: OwnParameters
+              Effect: Allow
+              Action: ssm:*
+              Resource: !Sub 'arn:*:ssm:*:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/*'
+            - !Ref AWS::NoValue
+          # Resources with a generated ID carry the application tag from their creation.
+          - Sid: OwnTagged
+            Effect: Allow
+            Action: [acm:*, apigateway:*, cloudfront:*, cognito-identity:*, cognito-idp:*]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:ResourceTag/flowaxis:app': !Ref App
+          - Sid: NewTagged
+            Effect: Allow
+            Action: [acm:*, apigateway:POST, cloudfront:*, cognito-identity:*, cognito-idp:*, lambda:TagResource]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:RequestTag/flowaxis:app': !Ref App
+          - Sid: ApiSharedPaths
+            Effect: Allow
+            Action: apigateway:*
+            Resource:
+              - 'arn:*:apigateway:*::/domainnames'
+              - 'arn:*:apigateway:*::/tags/*'
+            Condition:
+              'Null':
+                'aws:RequestTag/flowaxis:app': 'true'
+          - Sid: OwnEventSources
+            Effect: Allow
+            Action: lambda:*EventSourceMapping
+            Resource: '*'
+            Condition:
+              ArnLike:
+                lambda:FunctionArn:
+                  - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${App}'
+                  - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${App}'
+                  - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${App}-*'
+          - Sid: EventSourceTags
+            Effect: Allow
+            Action: lambda:*Tag*
+            Resource: !Sub 'arn:*:lambda:*:${AWS::AccountId}:event-source-mapping:*'
+            Condition:
+              StringEquals:
+                'aws:ResourceTag/flowaxis:app': !Ref App
           - Sid: ReadLayers
             Effect: Allow
             Action: lambda:GetLayerVersion
-            Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${Prefix}-*:*'
-          - Sid: KeysThroughLambda
+            Resource: !Sub 'arn:*:lambda:*:${AWS::AccountId}:layer:${Prefix}-*:*'
+          # These reads accept neither a name nor a tag.
+          - Sid: ReadShared
             Effect: Allow
-            Action: [kms:CreateGrant, kms:Decrypt, kms:DescribeKey, kms:Encrypt]
-            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Action: [acm:List*, apigateway:GET, cloudfront:Get*, cloudfront:List*, cognito-idp:DescribeUserPoolDomain, lambda:ListTags,
+              ssm:DescribeParameters]
+            Resource: '*'
+          - Sid: DefaultKeys
+            Effect: Allow
+            Action: [kms:CreateGrant, kms:Decrypt, kms:DescribeKey, kms:Encrypt, kms:GenerateDataKey]
+            Resource: '*'
             Condition:
               StringEquals:
-                kms:ViaService: !Sub 'lambda.${AWS::Region}.amazonaws.com'
-          - Sid: ListLogGroups
-            Effect: Allow
-            Action: logs:DescribeLogGroups
-            Resource: '*'
-          - Sid: OwnLogGroup
-            Effect: Allow
-            Action: logs:*
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${App}'
-              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${App}:*'
-          - Sid: RuntimeIdentity
-            Effect: Allow
-            Action: iam:*
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-${App}-runtime'
-              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-${App}-invoke-*'
-          - Sid: ReadOwnPolicies
-            Effect: Allow
-            Action: [iam:GetPolicy, iam:GetPolicyVersion, iam:ListPolicyVersions]
-            Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-${App}-*'
-          - Sid: RuntimeKeepsItsBoundary
+                kms:ViaService:
+                  - !Sub 'lambda.${AWS::Region}.amazonaws.com'
+                  - !Sub 'secretsmanager.${AWS::Region}.amazonaws.com'
+                  - !Sub 'ssm.${AWS::Region}.amazonaws.com'
+          - Sid: RolesKeepTheBoundary
             Effect: Deny
-            Action: [iam:CreateRole, iam:PutRolePolicy, iam:AttachRolePolicy, iam:PutRolePermissionsBoundary]
+            Action: [iam:CreateRole, iam:PutRolePolicy, iam:AttachRolePolicy, iam:PutRolePermissionsBoundary, iam:UpdateAssumeRolePolicy]
             Resource: '*'
             Condition:
               ArnNotEquals:
                 iam:PermissionsBoundary: !Ref RuntimeBoundary
-          - Sid: NeverWidenIdentity
+          - Sid: NeverDropTheBoundary
             Effect: Deny
-            Action:
-              - iam:CreatePolicyVersion
-              - iam:DeleteRolePermissionsBoundary
-              - iam:SetDefaultPolicyVersion
-              - iam:UpdateAssumeRolePolicy
+            Action: iam:DeleteRolePermissionsBoundary
             Resource: '*'
+          # Other roles attach the invoke policies, so a new version would widen them.
+          - Sid: InvokePoliciesAreFixed
+            Effect: Deny
+            Action: [iam:CreatePolicyVersion, iam:SetDefaultPolicyVersion]
+            Resource: !Sub 'arn:*:iam::*:policy/${Prefix}-*-invoke-*'
+          - Sid: NeverThePipelineItself
+            Effect: Deny
+            NotAction: [iam:Get*, iam:List*]
+            Resource:
+              - !Sub 'arn:*:iam::*:role/${Prefix}-*-apply'
+              - !Sub 'arn:*:iam::*:role/${Prefix}-*-plan'
+              - !Sub 'arn:*:iam::*:role/${Prefix}-*-publish'
+              - !Sub 'arn:*:iam::*:policy/${Prefix}-*-boundary'
+              - !Sub 'arn:*:iam::*:policy/${Prefix}-*-guard'
+              - !Sub 'arn:*:iam::*:policy/${Prefix}-*-read'
+              - !Sub 'arn:*:iam::*:policy/${Prefix}-*-write'
+          - !If
+            - HasWritableParameter
+            - Sid: NeverTheWritableParameter
+              Effect: Deny
+              Action: ssm:*
+              Resource: !Sub 'arn:*:ssm:*:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/${WritableParameter}'
+            - !Ref AWS::NoValue
 
   PublishRole:
     Type: AWS::IAM::Role
@@ -318,6 +462,632 @@ Resources:
             Effect: Allow
             Action: logs:ListTagsForResource
             Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${App}'
+          - Sid: FunctionsRead
+            Effect: Allow
+            Action: [lambda:GetAlias, lambda:GetFunction, lambda:GetFunctionCodeSigningConfig, lambda:GetFunctionConcurrency,
+              lambda:GetFunctionConfiguration, lambda:GetFunctionEventInvokeConfig, lambda:GetFunctionRecursionConfig, lambda:GetFunctionUrlConfig,
+              lambda:GetPolicy, lambda:GetProvisionedConcurrencyConfig, lambda:GetRuntimeManagementConfig, lambda:ListAliases, lambda:ListTags,
+              lambda:ListVersionsByFunction]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}:*'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}-*'
+          - Sid: LayersRead
+            Effect: Allow
+            Action: [lambda:GetLayerVersion, lambda:ListLayerVersions, lambda:ListTags]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${Prefix}-${App}-*'
+          - Sid: EventSourcesRead
+            Effect: Allow
+            Action: lambda:GetEventSourceMapping
+            Resource: '*'
+            Condition:
+              ArnLike:
+                lambda:FunctionArn:
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}-*'
+          - Sid: EventSourceTags
+            Effect: Allow
+            Action: lambda:ListTags
+            Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:event-source-mapping:*'
+
+  # Denies for Plan and Apply that did not fit in the boundary. An explicit deny wins over any other policy.
+  GuardPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Prefix}-${App}-guard'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - !If
+            - HasWritableParameter
+            - Sid: NeverTheWritableParameter
+              Effect: Deny
+              Action: ssm:*
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/${WritableParameter}'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/${WritableParameter}:*'
+            - !Ref AWS::NoValue
+          # Without the application tag, only a request that creates may tag. Its ARN has no ID yet and ends in a literal *, which ? matches.
+          # Real IDs are longer, so an existing resource cannot be adopted.
+          - Sid: NeverAdopt
+            Effect: Deny
+            Action: [acm:AddTagsToCertificate, cloudfront:TagResource, cognito-identity:TagResource, cognito-idp:TagResource]
+            NotResource:
+              - !Sub 'arn:${AWS::Partition}:acm:*:${AWS::AccountId}:certificate/?'
+              - !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:*/?'
+              - !Sub 'arn:${AWS::Partition}:cognito-identity:${AWS::Region}:${AWS::AccountId}:identitypool/?'
+              - !Sub 'arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/?'
+            Condition:
+              StringNotEquals:
+                'aws:ResourceTag/flowaxis:app': !Ref App
+          # Reading a path returns every parameter below it, even one that is denied.
+          - Sid: NeverData
+            Effect: Deny
+            Action: [cognito-idp:Admin*, cognito-idp:ListUsers*, dynamodb:*Item*, dynamodb:GetRecords, dynamodb:PartiQL*, dynamodb:Query,
+              dynamodb:Scan, events:PutEvents, sns:Publish, sqs:*Message*, sqs:PurgeQueue, ssm:GetParametersByPath]
+            Resource: '*'
+          - Sid: OnlyManagedObjects
+            Effect: Deny
+            Action: s3:GetObject*
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-${App}/*'
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-${App}-*/*'
+            Condition:
+              StringNotEquals:
+                's3:ExistingObjectTag/flowaxis:app': !Ref App
+          # New buckets block public access by default. Nobody here may switch that off.
+          - Sid: NeverPublicBuckets
+            Effect: Deny
+            Action: [s3:PutBucketAcl, s3:PutBucketOwnershipControls, s3:PutBucketPublicAccessBlock, s3:PutObject*Acl]
+            Resource: '*'
+          - Sid: AppTagKeepsItsValue
+            Effect: Deny
+            Action: [acm:*, apigateway:*, cloudfront:*, cognito-identity:*, cognito-idp:*]
+            Resource: '*'
+            Condition:
+              'Null':
+                'aws:RequestTag/flowaxis:app': 'false'
+              StringNotEquals:
+                'aws:RequestTag/flowaxis:app': !Ref App
+          - Sid: AppTagIsNeverRemoved
+            Effect: Deny
+            Action: [acm:RemoveTagsFromCertificate, cloudfront:UntagResource, cognito-identity:UntagResource, cognito-idp:UntagResource]
+            Resource: '*'
+            Condition:
+              'ForAnyValue:StringEqualsIgnoreCase':
+                'aws:TagKeys': flowaxis:app
+          - Sid: AppTagOfApisIsFixed
+            Effect: Deny
+            Action: apigateway:*
+            Resource: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/*'
+            Condition:
+              'ForAnyValue:StringEqualsIgnoreCase':
+                'aws:TagKeys': flowaxis:app
+
+  # Complementary infrastructure, shared by Plan and Apply. Read only, but it includes the values of the own secrets and parameters.
+  InfraReadPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Prefix}-${App}-infra-read'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: NamedRead
+            Effect: Allow
+            Action: [cloudwatch:GetDashboard, cloudwatch:ListTagsForResource, dynamodb:Describe*, dynamodb:GetResourcePolicy,
+              dynamodb:ListTagsOfResource, events:Describe*, events:ListTagsForResource, events:ListTargetsByRule, iam:GetRole, iam:GetRolePolicy,
+              iam:ListAttachedRolePolicies, iam:ListInstanceProfilesForRole, iam:ListRolePolicies, logs:Describe*Filters, logs:ListTagsForResource,
+              s3:Get*Configuration, s3:GetBucket*, s3:ListBucket, s3:ListTagsForResource, scheduler:GetSchedule, scheduler:GetScheduleGroup,
+              scheduler:ListTagsForResource, secretsmanager:DescribeSecret, secretsmanager:GetResourcePolicy, secretsmanager:GetSecretValue,
+              secretsmanager:ListSecretVersionIds, sns:Get*Attributes, sns:GetDataProtectionPolicy, sns:ListSubscriptionsByTopic,
+              sns:ListTagsForResource, sqs:GetQueue*, sqs:ListQueueTags, states:DescribeActivity, states:DescribeStateMachine,
+              states:DescribeStateMachineAlias, states:List*]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:cloudwatch::${AWS::AccountId}:dashboard/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:cloudwatch::${AWS::AccountId}:dashboard/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Prefix}-${App}/*'
+              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${Prefix}-${App}/*'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:archive/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:archive/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${App}'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${App}:*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${Prefix}-${App}/*'
+              - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${Prefix}-${App}-*/*'
+              - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:activity:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:activity:${Prefix}-${App}-*'
+
+  # Second half of the read access, because one policy holds at most 6144 characters.
+  AccessReadPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Prefix}-${App}-access-read'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # The tag, not the ID, says which application owns these.
+          - Sid: TaggedRead
+            Effect: Allow
+            Action: [acm:DescribeCertificate, acm:GetCertificate, acm:ListTagsForCertificate, apigateway:GET, cloudfront:DescribeFunction,
+              cloudfront:DescribeKeyValueStore, cloudfront:GetDistribution, cloudfront:GetDistributionConfig, cloudfront:GetFunction,
+              cloudfront:ListTagsForResource, cognito-identity:DescribeIdentityPool, cognito-identity:GetIdentityPoolRoles,
+              cognito-identity:ListTagsForResource, cognito-idp:DescribeIdentityProvider, cognito-idp:DescribeManagedLogin*,
+              cognito-idp:DescribeResourceServer, cognito-idp:DescribeRiskConfiguration, cognito-idp:DescribeUserPool,
+              cognito-idp:DescribeUserPoolClient, cognito-idp:GetGroup, cognito-idp:GetLogDeliveryConfiguration, cognito-idp:GetUICustomization,
+              cognito-idp:GetUserPoolMfaConfig, cognito-idp:ListTagsForResource]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:ResourceTag/flowaxis:app': !Ref App
+          - Sid: ApiTagsRead
+            Effect: Allow
+            Action: apigateway:GET
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/account'
+              - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/*'
+          # These accept neither a name nor a tag, so they are read only.
+          - Sid: SharedRead
+            Effect: Allow
+            Action: [acm:ListCertificates, cloudfront:GetCachePolicy*, cloudfront:GetOriginAccessControl*, cloudfront:GetOriginRequestPolicy*,
+              cloudfront:GetResponseHeadersPolicy*, cloudfront:ListCachePolicies, cloudfront:ListOriginAccessControls,
+              cloudfront:ListOriginRequestPolicies, cloudfront:ListResponseHeadersPolicies, cloudwatch:DescribeAlarms,
+              cognito-idp:DescribeUserPoolDomain, ssm:DescribeParameters, states:ValidateStateMachineDefinition]
+            Resource: '*'
+          - Sid: ManagedObjectsRead
+            Effect: Allow
+            Action: [s3:GetObject, s3:GetObjectTagging, s3:GetObjectVersion, s3:GetObjectVersionTagging]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-${App}/*'
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-${App}-*/*'
+            Condition:
+              StringEquals:
+                's3:ExistingObjectTag/flowaxis:app': !Ref App
+          - !If
+            - HasParameters
+            - Sid: ParametersRead
+              Effect: Allow
+              Action: [ssm:GetParameter, ssm:GetParameters, ssm:ListTagsForResource]
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/*'
+            - !Ref AWS::NoValue
+          - !If
+            - HasWritableParameter
+            - Sid: NeverTheWritableParameter
+              Effect: Deny
+              Action: ssm:*
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/${WritableParameter}'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/${WritableParameter}:*'
+            - !Ref AWS::NoValue
+          - !If
+            - HasParameters
+            - Sid: ParametersDecrypt
+              Effect: Allow
+              Action: kms:Decrypt
+              Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+                StringLike:
+                  kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/*'
+            - !Ref AWS::NoValue
+          - Sid: SecretsDecrypt
+            Effect: Allow
+            Action: kms:Decrypt
+            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub 'secretsmanager.${AWS::Region}.amazonaws.com'
+              StringLike:
+                kms:EncryptionContext:SecretARN:
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}-*'
+          - Sid: EnvironmentsDecrypt
+            Effect: Allow
+            Action: kms:Decrypt
+            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub 'lambda.${AWS::Region}.amazonaws.com'
+              StringLike:
+                kms:EncryptionContext:aws:lambda:FunctionArn:
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}-*'
+
+  # Apply only. Resources whose ARN carries the name of the application.
+  InfraWritePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Prefix}-${App}-infra-write'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: NamedWrite
+            Effect: Allow
+            Action: [cloudwatch:DeleteAlarms, cloudwatch:DeleteDashboards, cloudwatch:DisableAlarmActions, cloudwatch:EnableAlarmActions,
+              cloudwatch:PutDashboard, cloudwatch:TagResource, cloudwatch:UntagResource, dynamodb:CreateTable, dynamodb:DeleteResourcePolicy,
+              dynamodb:DeleteTable, dynamodb:PutResourcePolicy, dynamodb:TagResource, dynamodb:UntagResource, dynamodb:UpdateContinuousBackups,
+              dynamodb:UpdateContributorInsights, dynamodb:UpdateTable, dynamodb:UpdateTimeToLive, events:CreateArchive, events:CreateEventBus,
+              events:DeleteArchive, events:DeleteEventBus, events:DeleteRule, events:DisableRule, events:EnableRule, events:PutRule,
+              events:PutTargets, events:RemoveTargets, events:TagResource, events:UntagResource, events:UpdateArchive, events:UpdateEventBus,
+              scheduler:Create*, scheduler:Delete*, scheduler:TagResource, scheduler:UntagResource, scheduler:UpdateSchedule,
+              secretsmanager:CreateSecret, secretsmanager:DeleteResourcePolicy, secretsmanager:DeleteSecret, secretsmanager:PutSecretValue,
+              secretsmanager:RestoreSecret, secretsmanager:TagResource, secretsmanager:UntagResource, secretsmanager:UpdateSecret*,
+              sns:AddPermission, sns:ConfirmSubscription, sns:CreateTopic, sns:DeleteTopic, sns:PutDataProtectionPolicy, sns:RemovePermission,
+              sns:Set*Attributes, sns:Subscribe, sns:TagResource, sns:Unsubscribe, sns:UntagResource, sqs:AddPermission, sqs:CreateQueue,
+              sqs:DeleteQueue, sqs:RemovePermission, sqs:SetQueueAttributes, sqs:TagQueue, sqs:UntagQueue, states:Create*, states:Delete*,
+              states:PublishStateMachineVersion, states:TagResource, states:UntagResource, states:UpdateStateMachine*]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:cloudwatch::${AWS::AccountId}:dashboard/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:cloudwatch::${AWS::AccountId}:dashboard/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Prefix}-${App}/*'
+              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${Prefix}-${App}/*'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:archive/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:archive/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${Prefix}-${App}/*'
+              - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${Prefix}-${App}-*/*'
+              - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:activity:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:activity:${Prefix}-${App}-*'
+
+  # Apply only. Functions, event sources and layers of the application.
+  ComputeWritePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Prefix}-${App}-compute-write'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: FunctionsWrite
+            Effect: Allow
+            Action: [lambda:CreateAlias, lambda:CreateFunction, lambda:DeleteAlias, lambda:DeleteFunction, lambda:DeleteFunctionConcurrency,
+              lambda:DeleteFunctionEventInvokeConfig, lambda:DeleteProvisionedConcurrencyConfig, lambda:PublishVersion,
+              lambda:PutFunctionConcurrency, lambda:PutFunctionEventInvokeConfig, lambda:PutFunctionRecursionConfig,
+              lambda:PutProvisionedConcurrencyConfig, lambda:PutRuntimeManagementConfig, lambda:RemovePermission, lambda:TagResource,
+              lambda:UntagResource, lambda:UpdateAlias, lambda:UpdateFunctionCode, lambda:UpdateFunctionConfiguration,
+              lambda:UpdateFunctionEventInvokeConfig]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}:*'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}-*'
+          - Sid: ServicesMayInvoke
+            Effect: Allow
+            Action: lambda:AddPermission
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}:*'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}-*'
+            Condition:
+              StringEquals:
+                lambda:Principal:
+                  - apigateway.amazonaws.com
+                  - cloudfront.amazonaws.com
+                  - cognito-idp.amazonaws.com
+                  - events.amazonaws.com
+                  - lambda.alarms.cloudwatch.amazonaws.com
+                  - logs.amazonaws.com
+                  - s3.amazonaws.com
+                  - scheduler.amazonaws.com
+                  - secretsmanager.amazonaws.com
+                  - sns.amazonaws.com
+          - Sid: UrlsWithIamOnly
+            Effect: Allow
+            Action: [lambda:CreateFunctionUrlConfig, lambda:DeleteFunctionUrlConfig, lambda:UpdateFunctionUrlConfig]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}:*'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}-*'
+            Condition:
+              StringEquals:
+                lambda:FunctionUrlAuthType: AWS_IAM
+          - Sid: EventSourcesWrite
+            Effect: Allow
+            Action: [lambda:CreateEventSourceMapping, lambda:DeleteEventSourceMapping, lambda:UpdateEventSourceMapping]
+            Resource: '*'
+            Condition:
+              ArnLike:
+                lambda:FunctionArn:
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}-*'
+          - Sid: EventSourceTagsWrite
+            Effect: Allow
+            Action: [lambda:TagResource, lambda:UntagResource]
+            Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:event-source-mapping:*'
+            Condition:
+              StringEquals:
+                'aws:ResourceTag/flowaxis:app': !Ref App
+          - Sid: LayersWrite
+            Effect: Allow
+            Action: [lambda:DeleteLayerVersion, lambda:PublishLayerVersion, lambda:TagResource, lambda:UntagResource]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${Prefix}-${App}-*'
+
+  # Apply only. Log groups, alarms, buckets, objects, parameters and secrets of the application.
+  StorageWritePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Prefix}-${App}-storage-write'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # No EC2, Auto Scaling or Systems Manager actions: an alarm only notifies or calls an own function.
+          - Sid: AlarmsWrite
+            Effect: Allow
+            Action: [cloudwatch:PutCompositeAlarm, cloudwatch:PutMetricAlarm]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Prefix}-${App}-*'
+            Condition:
+              'ForAllValues:StringLike':
+                cloudwatch:AlarmActions:
+                  - !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:*'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${App}'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${App}-*'
+          - Sid: SecretPolicyNeverPublic
+            Effect: Allow
+            Action: secretsmanager:PutResourcePolicy
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}-*'
+            Condition:
+              Bool:
+                secretsmanager:BlockPublicPolicy: 'true'
+          - Sid: LogGroupsWrite
+            Effect: Allow
+            Action: [logs:CreateLogGroup, logs:DeleteLogGroup, logs:DeleteMetricFilter, logs:DeleteRetentionPolicy, logs:DeleteSubscriptionFilter,
+              logs:PutMetricFilter, logs:PutRetentionPolicy, logs:PutSubscriptionFilter, logs:TagResource, logs:UntagResource]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${App}'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${App}:*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Prefix}-${App}-*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Prefix}-${App}:*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Prefix}-${App}-*'
+          - Sid: BucketsWrite
+            Effect: Allow
+            Action: [s3:CreateBucket, s3:DeleteBucket, s3:DeleteBucketPolicy, s3:DeleteBucketWebsite, s3:PutBucketCORS, s3:PutBucketLogging,
+              s3:PutBucketNotification, s3:PutBucketPolicy, s3:PutBucketTagging, s3:PutBucketVersioning, s3:PutBucketWebsite,
+              s3:PutEncryptionConfiguration, s3:PutLifecycleConfiguration, s3:TagResource, s3:UntagResource]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-${App}-*'
+          # The object tag separates files of the root module from data that the application stored.
+          - Sid: ManagedObjectsWrite
+            Effect: Allow
+            Action: [s3:PutObject, s3:PutObjectTagging]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-${App}/*'
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-${App}-*/*'
+            Condition:
+              StringEquals:
+                's3:RequestObjectTag/flowaxis:app': !Ref App
+          - Sid: ObjectsDelete
+            Effect: Allow
+            Action: s3:DeleteObject
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-${App}/*'
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-${App}-*/*'
+          - !If
+            - HasParameters
+            - Sid: ParametersWrite
+              Effect: Allow
+              Action: [ssm:AddTagsToResource, ssm:DeleteParameter, ssm:PutParameter, ssm:RemoveTagsFromResource]
+              Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/*'
+            - !Ref AWS::NoValue
+          - !If
+            - HasWritableParameter
+            - Sid: NeverTheWritableParameter
+              Effect: Deny
+              Action: ssm:*
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/${WritableParameter}'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/${WritableParameter}:*'
+            - !Ref AWS::NoValue
+          - !If
+            - HasParameters
+            - Sid: ParametersEncrypt
+              Effect: Allow
+              Action: [kms:Encrypt, kms:GenerateDataKey]
+              Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+                StringLike:
+                  kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${ParameterNamespace}/*'
+            - !Ref AWS::NoValue
+          - Sid: SecretsEncrypt
+            Effect: Allow
+            Action: kms:GenerateDataKey
+            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub 'secretsmanager.${AWS::Region}.amazonaws.com'
+              StringLike:
+                kms:EncryptionContext:SecretARN:
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}-*'
+
+  # Apply only. Roles of the application and resources that are recognized by their tag.
+  AccessWritePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Prefix}-${App}-access-write'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: TaggedWrite
+            Effect: Allow
+            Action: [acm:AddTagsToCertificate, acm:DeleteCertificate, acm:RemoveTagsFromCertificate, acm:UpdateCertificateOptions,
+              apigateway:AddCertificateToDomain, apigateway:DELETE, apigateway:PATCH, apigateway:POST, apigateway:PUT,
+              apigateway:RemoveCertificateFromDomain, apigateway:UpdateRestApiPolicy, cloudfront:CreateInvalidation, cloudfront:DeleteDistribution,
+              cloudfront:DeleteFunction, cloudfront:DeleteKeyValueStore, cloudfront:PublishFunction, cloudfront:TagResource,
+              cloudfront:UntagResource, cloudfront:UpdateDistribution, cloudfront:UpdateFunction, cloudfront:UpdateKeyValueStore,
+              cognito-identity:DeleteIdentityPool, cognito-identity:TagResource, cognito-identity:UntagResource, cognito-identity:UpdateIdentityPool,
+              cognito-idp:AddCustomAttributes, cognito-idp:CreateGroup, cognito-idp:CreateIdentityProvider, cognito-idp:CreateManagedLoginBranding,
+              cognito-idp:CreateResourceServer, cognito-idp:CreateUserPoolClient, cognito-idp:CreateUserPoolDomain, cognito-idp:DeleteGroup,
+              cognito-idp:DeleteIdentityProvider, cognito-idp:DeleteManagedLoginBranding, cognito-idp:DeleteResourceServer,
+              cognito-idp:DeleteUserPool, cognito-idp:DeleteUserPoolClient, cognito-idp:DeleteUserPoolDomain, cognito-idp:SetRiskConfiguration,
+              cognito-idp:SetUICustomization, cognito-idp:SetUserPoolMfaConfig, cognito-idp:TagResource, cognito-idp:UntagResource,
+              cognito-idp:UpdateGroup, cognito-idp:UpdateIdentityProvider, cognito-idp:UpdateManagedLoginBranding, cognito-idp:UpdateResourceServer,
+              cognito-idp:UpdateUserPool, cognito-idp:UpdateUserPoolClient, cognito-idp:UpdateUserPoolDomain]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:ResourceTag/flowaxis:app': !Ref App
+          - Sid: CreateTagged
+            Effect: Allow
+            Action: [acm:RequestCertificate, cloudfront:CreateDistribution, cloudfront:CreateFunction, cloudfront:CreateKeyValueStore,
+              cognito-identity:CreateIdentityPool, cognito-idp:CreateUserPool]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:RequestTag/flowaxis:app': !Ref App
+          - Sid: CreateTaggedApi
+            Effect: Allow
+            Action: apigateway:POST
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/apikeys'
+              - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis'
+              - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/clientcertificates'
+              - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/domainnames'
+              - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/restapis'
+              - !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/usageplans'
+            Condition:
+              StringEquals:
+                'aws:RequestTag/flowaxis:app': !Ref App
+          - Sid: TagOnlyWhatIsNew
+            Effect: Allow
+            Action: [acm:AddTagsToCertificate, cloudfront:TagResource, cognito-identity:TagResource, cognito-idp:TagResource, lambda:TagResource]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:acm:*:${AWS::AccountId}:certificate/?'
+              - !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:*/?'
+              - !Sub 'arn:${AWS::Partition}:cognito-identity:${AWS::Region}:${AWS::AccountId}:identitypool/?'
+              - !Sub 'arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/?'
+              - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:event-source-mapping:?'
+            Condition:
+              StringEquals:
+                'aws:RequestTag/flowaxis:app': !Ref App
+          # API Gateway also asks for PATCH on the tagged resource itself, which needs the application tag.
+          - Sid: ApiTagsWrite
+            Effect: Allow
+            Action: [apigateway:DELETE, apigateway:POST, apigateway:PUT]
+            Resource: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/*'
+            Condition:
+              'Null':
+                'aws:RequestTag/flowaxis:app': 'true'
+          - Sid: CertificateForNewDomain
+            Effect: Allow
+            Action: apigateway:AddCertificateToDomain
+            Resource: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/domainnames'
+          - Sid: RolesOnlyWithBoundary
+            Effect: Allow
+            Action: [iam:AttachRolePolicy, iam:CreateRole, iam:DeleteRolePolicy, iam:DetachRolePolicy, iam:PutRolePermissionsBoundary,
+              iam:PutRolePolicy, iam:UpdateAssumeRolePolicy, iam:UpdateRole, iam:UpdateRoleDescription]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-${App}-*'
+            Condition:
+              ArnEquals:
+                iam:PermissionsBoundary: !Ref RuntimeBoundary
+          - Sid: RolesManage
+            Effect: Allow
+            Action: [iam:DeleteRole, iam:TagRole, iam:UntagRole]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-${App}-*'
+          - Sid: PoliciesManage
+            Effect: Allow
+            Action: [iam:CreatePolicy, iam:CreatePolicyVersion, iam:DeletePolicy, iam:DeletePolicyVersion, iam:SetDefaultPolicyVersion,
+              iam:TagPolicy, iam:UntagPolicy]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-${App}-*'
+          - Sid: PassOwnRoles
+            Effect: Allow
+            Action: iam:PassRole
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-${App}'
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-${App}-*'
+            Condition:
+              StringEquals:
+                iam:PassedToService:
+                  - apigateway.amazonaws.com
+                  - cognito-idp.amazonaws.com
+                  - events.amazonaws.com
+                  - lambda.amazonaws.com
+                  - logs.amazonaws.com
+                  - scheduler.amazonaws.com
+                  - sns.amazonaws.com
+                  - states.amazonaws.com
 
   PlanRole:
     Type: AWS::IAM::Role
@@ -330,7 +1100,7 @@ Resources:
           Value: !Ref Prefix
         - Key: 'flowaxis:managed-by'
           Value: cloudformation
-      ManagedPolicyArns: [!Ref ReadPolicy]
+      ManagedPolicyArns: [!Ref GuardPolicy, !Ref ReadPolicy, !Ref InfraReadPolicy, !Ref AccessReadPolicy]
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -356,7 +1126,15 @@ Resources:
           Value: !Ref Prefix
         - Key: 'flowaxis:managed-by'
           Value: cloudformation
-      ManagedPolicyArns: [!Ref ReadPolicy]
+      ManagedPolicyArns:
+        - !Ref GuardPolicy
+        - !Ref ReadPolicy
+        - !Ref InfraReadPolicy
+        - !Ref AccessReadPolicy
+        - !Ref InfraWritePolicy
+        - !Ref ComputeWritePolicy
+        - !Ref StorageWritePolicy
+        - !Ref AccessWritePolicy
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -454,7 +1232,7 @@ Resources:
                 Condition:
                   StringEquals:
                     iam:PassedToService: lambda.amazonaws.com
-              # Apply cannot attach policies or publish new versions, so it cannot widen one that is already in use.
+              # Other roles attach these, so Apply cannot publish new versions of them.
               - Sid: InvokePolicies
                 Effect: Allow
                 Action:
