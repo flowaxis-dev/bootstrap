@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import unittest
 
-from policy import ACCOUNT, REGION, Template
+from policy import ACCOUNT, REGION, Template, decide
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = f"arn:aws:s3:::fx-artifacts-{ACCOUNT}-{REGION}/api/x.zip"
@@ -99,18 +99,42 @@ class RuntimeTests(unittest.TestCase):
 
     def test_parameter_access_is_optional(self):
         self.assertEqual(self.sids(load()), {"OwnLogs", "OwnEnvironment"})
-        full = load(ParameterNamespace="api", WritableParameter="Counter", ParameterKeyArn=KEY)
+        full = load(ParameterNamespace="api", WritableParameter="Counter")
         self.assertEqual(self.sids(full), {"OwnLogs", "OwnEnvironment", "ReadOwnParameters", "OverwriteOneParameter",
                                            "OwnParameterEncryption"})
         write = next(s for s in full.managed(BOUNDARY) if s["Sid"] == "OverwriteOneParameter")
         self.assertEqual(write["Resource"], f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/fx/api/Counter")
-        for changes in ({"WritableParameter": "Counter"}, {"ParameterKeyArn": KEY}):
-            with self.assertRaises(ValueError):
-                load(**changes)
+        with self.assertRaises(ValueError):
+            load(WritableParameter="Counter")
+
+    def test_default_keys_work_only_for_the_own_function_and_parameters(self):
+        parameter = f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/fx/api/Token"
+        ssm = {"kms:ViaService": f"ssm.{REGION}.amazonaws.com", "kms:EncryptionContext:PARAMETER_ARN": parameter}
+        environment = {"kms:EncryptionContext:aws:lambda:FunctionArn": FUNCTION}
+        plain, full = load().managed(BOUNDARY), load(ParameterNamespace="api").managed(BOUNDARY)
+        for statements in (plain, full):
+            self.assertTrue(decide(statements, "kms:Decrypt", KEY, environment))
+            self.assertFalse(decide(statements, "kms:Decrypt", KEY, {}))
+        for action in ("kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"):
+            with self.subTest(action=action):
+                self.assertTrue(decide(full, action, KEY, ssm))
+                self.assertFalse(decide(plain, action, KEY, ssm))
+                self.assertFalse(decide(full, action, KEY, {**ssm, "kms:ViaService": f"s3.{REGION}.amazonaws.com"}))
+                self.assertFalse(decide(full, action, KEY, {
+                    **ssm, "kms:EncryptionContext:PARAMETER_ARN": parameter.replace("/api/", "/other/")}))
+
+    def test_delivery_roles_encrypt_the_environment_only_through_lambda(self):
+        template = load()
+        through = {"kms:ViaService": f"lambda.{REGION}.amazonaws.com"}
+        self.assertTrue(template.allowed("ApplyRole", "kms:Encrypt", KEY, **through))
+        self.assertTrue(template.allowed("ApplyRole", "kms:CreateGrant", KEY, **through, **{"kms:GrantIsForAWSResource": "true"}))
+        self.assertFalse(template.allowed("ApplyRole", "kms:Encrypt", KEY))
+        for role in ("PlanRole", "ApplyRole"):
+            self.assertTrue(template.allowed(role, "kms:Decrypt", KEY, **through,
+                                             **{"kms:EncryptionContext:aws:lambda:FunctionArn": FUNCTION}))
 
     def test_managed_policies_fit_the_iam_limit(self):
-        template = load(Prefix="a" * 12, App="b" * 40, ParameterNamespace="c" * 40, WritableParameter="d" * 100,
-                        ParameterKeyArn=KEY)
+        template = load(Prefix="a" * 12, App="b" * 40, ParameterNamespace="c" * 40, WritableParameter="d" * 100)
         for name, resource in template.resources.items():
             if resource["Type"] == "AWS::IAM::ManagedPolicy":
                 size = len(json.dumps(resource["Properties"]["PolicyDocument"], separators=(",", ":")))

@@ -243,39 +243,6 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              - Sid: KmsCreate
-                Effect: Allow
-                Action: [kms:CreateKey, kms:TagResource]
-                Resource: '*'
-                Condition:
-                  StringEquals:
-                    aws:RequestTag/bootstrap-prefix: !Ref Prefix
-              - Sid: KmsManageTagged
-                Effect: Allow
-                Action:
-                  - kms:DescribeKey
-                  - kms:EnableKeyRotation
-                  - kms:GetKeyPolicy
-                  - kms:GetKeyRotationStatus
-                  - kms:ListResourceTags
-                  - kms:PutKeyPolicy
-                  - kms:UpdateKeyDescription
-                  - kms:TagResource
-                  - kms:UntagResource
-                Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
-                Condition:
-                  StringEquals:
-                    aws:ResourceTag/bootstrap-prefix: !Ref Prefix
-              - Sid: KmsAlias
-                Effect: Allow
-                Action: [kms:CreateAlias, kms:DeleteAlias, kms:UpdateAlias]
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:alias/${Prefix}-*'
-                  - !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
-              - Sid: KmsList
-                Effect: Allow
-                Action: [kms:ListAliases]
-                Resource: '*'
               - Sid: LambdaLayers
                 Effect: Allow
                 Action:
@@ -325,8 +292,6 @@ Resources:
                   - 'iam:*'
                   - sts:AssumeRole
                   - 'organizations:*'
-                  - kms:ScheduleKeyDeletion
-                  - kms:DisableKey
                 Resource: '*'
 
   ProposerPolicy:
@@ -374,8 +339,6 @@ Resources:
             Condition:
               ForAnyValue:StringNotLike:
                 cloudformation:ResourceTypes:
-                  - AWS::KMS::Key
-                  - AWS::KMS::Alias
                   - AWS::Lambda::LayerVersion
                   - AWS::SSM::Parameter
                   - AWS::Logs::LogGroup

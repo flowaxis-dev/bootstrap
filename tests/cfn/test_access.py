@@ -4,8 +4,7 @@ import unittest
 from policy import ACCOUNT, REGION, Template, unsupported_keys
 
 ROOT = Path(__file__).resolve().parents[2]
-TYPES = ["AWS::KMS::Key", "AWS::KMS::Alias", "AWS::Lambda::LayerVersion", "AWS::SSM::Parameter",
-         "AWS::Logs::LogGroup"]
+TYPES = ["AWS::Lambda::LayerVersion", "AWS::SSM::Parameter", "AWS::Logs::LogGroup"]
 STACK = f"arn:aws:cloudformation:{REGION}:{ACCOUNT}:stack/fx-bootstrap-keys/11111111"
 READS = ("DescribeChangeSet", "DescribeStacks", "GetTemplateSummary", "ListChangeSets")
 
@@ -24,7 +23,7 @@ class ProposerTests(unittest.TestCase):
         self.request = {
             "cloudformation__RoleArn": f"arn:aws:iam::{ACCOUNT}:role/fx-cfn-exec",
             "cloudformation__TemplateUrl":
-                f"https://fx-templates-{ACCOUNT}-{REGION}.s3.{REGION}.amazonaws.com/stacks/abc/kms-key.yaml",
+                f"https://fx-templates-{ACCOUNT}-{REGION}.s3.{REGION}.amazonaws.com/stacks/abc/ssm-parameter.yaml",
             "cloudformation__ResourceTypes": TYPES}
 
     def allowed(self, action, resource=STACK, role="WorkflowProposerRole", **context):
@@ -41,7 +40,8 @@ class ProposerTests(unittest.TestCase):
         self.assertTrue(self.allowed("CreateChangeSet", **self.request))
         for key, bad in (("cloudformation__RoleArn", f"arn:aws:iam::{ACCOUNT}:role/admin"),
                          ("cloudformation__TemplateUrl", "https://elsewhere.s3.amazonaws.com/stacks/a.yaml"),
-                         ("cloudformation__ResourceTypes", TYPES + ["AWS::IAM::Role"])):
+                         ("cloudformation__ResourceTypes", TYPES + ["AWS::IAM::Role"]),
+                         ("cloudformation__ResourceTypes", TYPES + ["AWS::KMS::Key"])):
             with self.subTest(key=key):
                 self.assertFalse(self.allowed("CreateChangeSet", **{**self.request, key: bad}))
                 missing = {k: v for k, v in self.request.items() if k != key}
@@ -50,6 +50,9 @@ class ProposerTests(unittest.TestCase):
     def test_proposer_never_executes(self):
         for action in ("ExecuteChangeSet", "CreateStack", "UpdateStack", "DeleteStack"):
             self.assertFalse(self.allowed(action, **self.request))
+
+    def test_exec_role_has_no_kms_access(self):
+        self.assertNotIn("kms:", str(self.template.statements("ExecRole")))
 
     def test_every_allow_uses_keys_its_actions_send(self):
         for role in ("WorkflowProposerRole", "McpProposerRole", "ExecutorRole"):
