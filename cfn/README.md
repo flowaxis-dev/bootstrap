@@ -29,6 +29,8 @@ Change sets on `<Prefix>-bootstrap-*` are created without capabilities, so Cloud
 
 ## Central roles
 
+> **Not tested in AWS.** The separation by `repository_id:<ID>` is documented by AWS and was only modelled offline here. Do not migrate any state to the new key before confirming, in a real account, that a repository reaches its own key and is refused on the key of another.
+
 Every repository of `GitHubOrg` uses the same three roles, so a new repository needs no stack. The control step in `iac-opentofu` decides what a repository may change. IAM has four locks for what must hold even without that step:
 
 1. **State, registry and artifacts.** The keys start with `repository_id:<ID>`. The identity policies and the bucket policies compare them with the subject of the token, so a repository reaches only its own. The registries `repository_id:<ID>.resources.json` have only names, and every repository may read them.
@@ -175,6 +177,8 @@ Always denied: the pipeline roles and policies, the OIDC provider, the `<Prefix>
 - A resource deleted outside OpenTofu may give 403 instead of 404 on the next plan, because the tag no longer exists. Remove it from the state.
 
 ## Migrate to `v8`
+
+> **Not tested in AWS.** The separation by `repository_id:<ID>` is documented by AWS and was only modelled offline here. Do not migrate any state to the new key before confirming, in a real account, that a repository reaches its own key and is refused on the key of another.
 
 `v8` needs `cloud-aws` `v7`, `iac-opentofu` `v3` and a `pipeline.yaml` with `schema: v2`. If the update to `v7` was not done, go straight to `v8` after step 1 of [Migrate to v7](#migrate-to-v7).
 
