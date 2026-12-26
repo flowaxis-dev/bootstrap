@@ -1475,6 +1475,8 @@ Resources:
               lambda:UntagResource, lambda:UpdateAlias, lambda:UpdateFunctionCode, lambda:UpdateFunctionConfiguration,
               lambda:UpdateFunctionEventInvokeConfig]
             Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:*'
+          # AddPermission does not send lambda:EventSourceToken, so a condition on it would refuse every request.
+          # The control step of iac-opentofu requires the token of an Alexa Smart Home skill.
           - Sid: ServicesMayInvoke
             Effect: Allow
             Action: lambda:AddPermission
@@ -1482,6 +1484,7 @@ Resources:
             Condition:
               StringEquals:
                 lambda:Principal:
+                  - alexa-connectedhome.amazon.com
                   - apigateway.amazonaws.com
                   - cloudfront.amazonaws.com
                   - cognito-idp.amazonaws.com
