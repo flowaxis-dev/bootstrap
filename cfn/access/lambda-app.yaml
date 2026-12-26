@@ -1,9 +1,9 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   Delivery access for one Lambda application, one stack per application and
-  account. Creates publish, plan and apply roles for GitHub OIDC and the
-  permissions boundary of the runtime role. Launch it after <Prefix>-access and
-  name it <Prefix>-app-<App>, outside the <Prefix>-bootstrap-* scope.
+  account. Creates publish, plan and apply roles for GitHub OIDC. Their
+  permissions boundaries come from <Prefix>-access, which must exist first. Name
+  this stack <Prefix>-app-<App> and launch it with roles-propose.yml.
 
 Parameters:
   Prefix:
@@ -63,6 +63,11 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^[a-z0-9-]+(\.[a-z0-9-]+)+$'
     Description: Optional. One more service principal that Apply may allow to invoke <App>, besides the services of this template.
+  KeepOldBoundaries:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Use true for a stack launched before v7. It keeps the two boundaries that the stack created, because the runtime roles of the application may still use one. New stacks use false.
 
 Rules:
   ParameterOptionsNeedNamespace:
@@ -76,11 +81,14 @@ Conditions:
   HasParameters: !Not [!Equals [!Ref ParameterNamespace, '']]
   HasWritableParameter: !Not [!Equals [!Ref WritableParameter, '']]
   HasInvokePrincipal: !Not [!Equals [!Ref InvokePrincipal, '']]
+  HasOldBoundaries: !Equals [!Ref KeepOldBoundaries, 'true']
 
 Resources:
-  # Upper limit for the runtime role that OpenTofu creates.
+  # The two boundaries of v6, only for stacks that already have them. Do not edit: the pipeline cannot write a boundary,
+  # so any difference from v6 makes the update fail. <Prefix>-runtime-ceiling and <Prefix>-delivery-ceiling replace them.
   RuntimeBoundary:
     Type: AWS::IAM::ManagedPolicy
+    Condition: HasOldBoundaries
     Properties:
       ManagedPolicyName: !Sub '${Prefix}-${App}-boundary'
       PolicyDocument:
@@ -197,9 +205,9 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}'
                   - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${App}-*'
 
-  # Upper limit for the publish, plan and apply roles, whatever policy they get later.
   DeliveryBoundary:
     Type: AWS::IAM::ManagedPolicy
+    Condition: HasOldBoundaries
     Properties:
       ManagedPolicyName: !Sub '${Prefix}-${App}-delivery-boundary'
       PolicyDocument:
@@ -351,13 +359,26 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       RoleName: !Sub '${Prefix}-${App}-publish'
-      PermissionsBoundary: !Ref DeliveryBoundary
+      PermissionsBoundary: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-delivery-ceiling'
       MaxSessionDuration: 3600
       Tags:
         - Key: 'flowaxis:prefix'
           Value: !Ref Prefix
         - Key: 'flowaxis:managed-by'
           Value: cloudformation
+        # The ceiling reads these three tags to tell the resources of this application from the others.
+        - Key: 'flowaxis:app'
+          Value: !Ref App
+        - !If
+          - HasParameters
+          - Key: 'flowaxis:parameters'
+            Value: !Ref ParameterNamespace
+          - !Ref AWS::NoValue
+        - !If
+          - HasWritableParameter
+          - Key: 'flowaxis:writable'
+            Value: !Ref WritableParameter
+          - !Ref AWS::NoValue
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -1057,7 +1078,9 @@ Resources:
               - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-${App}-*'
             Condition:
               ArnEquals:
-                iam:PermissionsBoundary: !Ref RuntimeBoundary
+                iam:PermissionsBoundary:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-runtime-ceiling'
+                  - !If [HasOldBoundaries, !Ref RuntimeBoundary, !Ref AWS::NoValue]
           - Sid: RolesManage
             Effect: Allow
             Action: [iam:DeleteRole, iam:TagRole, iam:UntagRole]
@@ -1093,13 +1116,26 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       RoleName: !Sub '${Prefix}-${App}-plan'
-      PermissionsBoundary: !Ref DeliveryBoundary
+      PermissionsBoundary: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-delivery-ceiling'
       MaxSessionDuration: 3600
       Tags:
         - Key: 'flowaxis:prefix'
           Value: !Ref Prefix
         - Key: 'flowaxis:managed-by'
           Value: cloudformation
+        # The ceiling reads these three tags to tell the resources of this application from the others.
+        - Key: 'flowaxis:app'
+          Value: !Ref App
+        - !If
+          - HasParameters
+          - Key: 'flowaxis:parameters'
+            Value: !Ref ParameterNamespace
+          - !Ref AWS::NoValue
+        - !If
+          - HasWritableParameter
+          - Key: 'flowaxis:writable'
+            Value: !Ref WritableParameter
+          - !Ref AWS::NoValue
       ManagedPolicyArns: [!Ref GuardPolicy, !Ref ReadPolicy, !Ref InfraReadPolicy, !Ref AccessReadPolicy]
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -1119,13 +1155,26 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       RoleName: !Sub '${Prefix}-${App}-apply'
-      PermissionsBoundary: !Ref DeliveryBoundary
+      PermissionsBoundary: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-delivery-ceiling'
       MaxSessionDuration: 3600
       Tags:
         - Key: 'flowaxis:prefix'
           Value: !Ref Prefix
         - Key: 'flowaxis:managed-by'
           Value: cloudformation
+        # The ceiling reads these three tags to tell the resources of this application from the others.
+        - Key: 'flowaxis:app'
+          Value: !Ref App
+        - !If
+          - HasParameters
+          - Key: 'flowaxis:parameters'
+            Value: !Ref ParameterNamespace
+          - !Ref AWS::NoValue
+        - !If
+          - HasWritableParameter
+          - Key: 'flowaxis:writable'
+            Value: !Ref WritableParameter
+          - !Ref AWS::NoValue
       ManagedPolicyArns:
         - !Ref GuardPolicy
         - !Ref ReadPolicy
@@ -1220,7 +1269,9 @@ Resources:
                 Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-${App}-runtime'
                 Condition:
                   ArnEquals:
-                    iam:PermissionsBoundary: !Ref RuntimeBoundary
+                    iam:PermissionsBoundary:
+                      - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-runtime-ceiling'
+                      - !If [HasOldBoundaries, !Ref RuntimeBoundary, !Ref AWS::NoValue]
               - Sid: RuntimeRoleManage
                 Effect: Allow
                 Action: [iam:DeleteRole, iam:TagRole, iam:UntagRole]
@@ -1263,4 +1314,5 @@ Outputs:
   ApplyRoleName:
     Value: !Ref ApplyRole
   RuntimeBoundaryArn:
-    Value: !Ref RuntimeBoundary
+    Description: Boundary for the roles that the root module creates. They also need the tag flowaxis:app.
+    Value: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-runtime-ceiling'

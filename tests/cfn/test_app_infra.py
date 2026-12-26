@@ -2,7 +2,7 @@
 import unittest
 
 from policy import ACCOUNT, REGION, decide
-from test_lambda_app import BOUNDARY, FUNCTION, KEY, RUNTIME, load
+from test_lambda_app import BOUNDARY, FUNCTION, KEY, RUNTIME, load, runtime_tags
 
 OWN, REQUEST = "aws:ResourceTag/flowaxis:app", "aws:RequestTag/flowaxis:app"
 OBJECT, NEW_OBJECT = "s3:ExistingObjectTag/flowaxis:app", "s3:RequestObjectTag/flowaxis:app"
@@ -157,6 +157,16 @@ class AppInfraTests(unittest.TestCase):
             self.never(action, role.replace("api", "other"), {"iam:PermissionsBoundary": BOUNDARY})
         self.never("iam:DeleteRolePermissionsBoundary", role, {"iam:PermissionsBoundary": BOUNDARY})
 
+    def test_a_role_cannot_claim_another_application(self):
+        role, bounded = f"arn:aws:iam::{ACCOUNT}:role/fx-api-worker", {"iam:PermissionsBoundary": BOUNDARY}
+        for key, own in (("app", "api"), ("parameters", "api"), ("writable", "Counter")):
+            tag = f"aws:RequestTag/flowaxis:{key}"
+            for action in ("iam:CreateRole", "iam:TagRole"):
+                self.check(True, "ApplyRole", action, role, {**bounded, tag: own})
+                self.never(action, role, {**bounded, tag: "other"})
+        # An application without parameters has no tag to compare with.
+        self.check(False, "ApplyRole", "iam:TagRole", role, {"aws:RequestTag/flowaxis:parameters": "other"}, load())
+
     def test_the_pipeline_cannot_change_itself(self):
         context = {"iam:PermissionsBoundary": BOUNDARY}
         for name in ("fx-api-plan", "fx-api-apply", "fx-api-publish"):
@@ -167,7 +177,8 @@ class AppInfraTests(unittest.TestCase):
                            {**context, "iam:PassedToService": "lambda.amazonaws.com"})
         policies = [r["Properties"]["ManagedPolicyName"] for r in self.template.resources.values()
                     if r["Type"] == "AWS::IAM::ManagedPolicy"]
-        self.assertGreaterEqual(len(policies), 10)
+        self.assertGreaterEqual(len(policies), 8)
+        policies += ["fx-api-boundary", "fx-api-delivery-boundary", "fx-delivery-ceiling", "fx-runtime-ceiling", "fx-roles-ceiling"]
         for name in policies:
             for action in ("iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:DeletePolicy", "iam:TagPolicy"):
                 self.never(action, f"arn:aws:iam::{ACCOUNT}:policy/{name}")
@@ -307,7 +318,7 @@ class AppInfraTests(unittest.TestCase):
             self.check(False, "ApplyRole", "kms:Decrypt", KEY, {f"kms:EncryptionContext:{context}": own})
 
     def test_runtime_boundary_allows_use_of_own_resources_only(self):
-        statements = self.template.managed(BOUNDARY)
+        statements, tags = self.template.managed(BOUNDARY), runtime_tags(app="api")
         for action, resource in (("dynamodb:PutItem", arn("dynamodb", "table/fx-api")), ("sqs:SendMessage", arn("sqs", "fx-api-jobs")),
                                  ("sns:Publish", arn("sns", "fx-api-alerts")), ("s3:GetObject", "arn:aws:s3:::fx-api-files/a"),
                                  ("events:PutEvents", arn("events", "event-bus/fx-api")),
@@ -315,16 +326,16 @@ class AppInfraTests(unittest.TestCase):
                                  ("secretsmanager:GetSecretValue", arn("secretsmanager", "secret:fx-api-token-AbCdEf")),
                                  ("lambda:InvokeFunction", arn("lambda", "function:fx-api-worker"))):
             with self.subTest(action=action):
-                self.assertTrue(decide(statements, action, resource, {}))
-                self.assertFalse(decide(statements, action, resource.replace("fx-api", "fx-other"), {}))
+                self.assertTrue(decide(statements, action, resource, tags))
+                self.assertFalse(decide(statements, action, resource.replace("fx-api", "fx-other"), tags))
         pool = TAGGED[5][2]
-        self.assertTrue(decide(statements, "cognito-idp:AdminGetUser", pool, {OWN: "api"}))
-        self.assertFalse(decide(statements, "cognito-idp:AdminGetUser", pool, {}))
+        self.assertTrue(decide(statements, "cognito-idp:AdminGetUser", pool, {**tags, OWN: "api"}))
+        self.assertFalse(decide(statements, "cognito-idp:AdminGetUser", pool, tags))
         for action, resource in (("iam:CreateRole", RUNTIME), ("iam:PassRole", RUNTIME), ("dynamodb:DeleteTable", arn("dynamodb", "table/fx-api")),
                                  ("s3:PutBucketPolicy", "arn:aws:s3:::fx-api-files"), ("lambda:UpdateFunctionCode", FUNCTION),
                                  ("sts:AssumeRole", RUNTIME), ("ssm:GetParametersByPath", PARAMETER)):
             with self.subTest(action=action):
-                self.assertFalse(decide(statements, action, resource, {OWN: "api"}))
+                self.assertFalse(decide(statements, action, resource, {**tags, OWN: "api"}))
 
 
 if __name__ == "__main__":

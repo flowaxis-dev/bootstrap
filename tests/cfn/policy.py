@@ -43,7 +43,9 @@ ACCOUNT, REGION = "111122223333", "us-east-1"
 
 
 class Template:
-    def __init__(self, path, parameters, region=REGION):
+    def __init__(self, path, parameters, region=REGION, access=None):
+        """access is the <Prefix>-access template, which holds policies that other templates name by ARN."""
+        self.access = access
         with open(path, encoding="utf-8") as handle:
             self.raw = yaml.load(handle, Loader)
         declared = self.raw["Parameters"]
@@ -103,6 +105,8 @@ class Template:
             if name == "Sub":
                 def replace(match):
                     key = match.group(1)
+                    if key.startswith("!"):
+                        return "${" + key[1:] + "}"
                     return self.arn(key[:-4]) if key.endswith(".Arn") else self.reference(key)
                 return re.sub(r"\$\{([^}]+)\}", replace, body)
             if name == "Equals":
@@ -129,14 +133,20 @@ class Template:
         for name, resource in self.resources.items():
             if resource["Type"] == "AWS::IAM::ManagedPolicy" and self.arn(name) == arn:
                 return resource["Properties"]["PolicyDocument"]["Statement"]
+        if self.access:
+            return self.access.managed(arn)
         raise ValueError(f"policy {arn} is not in this template")
 
     def allowed(self, role, action, resource, **context):
         """Identity policy and, when present, the permissions boundary must both allow."""
         context = {k.replace("__", ":"): v for k, v in context.items()}
         boundary = self.resources[role]["Properties"].get("PermissionsBoundary")
+        context = {**self.principal_tags(role), **context}
         layers = [self.statements(role)] + ([self.managed(boundary)] if boundary else [])
         return all(decide(layer, action, resource, context) for layer in layers)
+
+    def principal_tags(self, role):
+        return {f"aws:PrincipalTag/{tag['Key']}": tag["Value"] for tag in self.resources[role]["Properties"].get("Tags", [])}
 
     def trusts(self, role, **claims):
         document = self.resources[role]["Properties"]["AssumeRolePolicyDocument"]
@@ -153,11 +163,21 @@ def like(value, pattern):
     return fnmatch.fnmatchcase(value, pattern.replace("[", "[[]"))
 
 
+def expand(values, context):
+    """Replace policy variables. A value whose variable is missing equals nothing, so it is dropped."""
+    found = []
+    for value in values:
+        names = re.findall(r"\$\{([^}]+)\}", value) if isinstance(value, str) else []
+        if all(name in context for name in names):
+            found.append(re.sub(r"\$\{([^}]+)\}", lambda m: context[m.group(1)], value) if names else value)
+    return found
+
+
 def conditions(block, context):
     for operator, tests in block.items():
         for key, expected in tests.items():
             present, actual = key in context, context.get(key)
-            wanted = [str(v).lower() if isinstance(v, bool) else v for v in many(expected)]
+            wanted = [str(v).lower() if isinstance(v, bool) else v for v in expand(many(expected), context)]
             if operator == "Null":
                 matched = (wanted == ["true"]) != present
             elif operator in ("StringEquals", "Bool"):
@@ -190,9 +210,9 @@ def decide(statements, action, resource, context):
         else:
             hit = any(like(action.lower(), a.lower()) for a in many(statement["Action"]))
         if "NotResource" in statement:
-            hit = hit and not any(like(resource, r) for r in many(statement["NotResource"]))
+            hit = hit and not any(like(resource, r) for r in expand(many(statement["NotResource"]), context))
         else:
-            hit = hit and any(like(resource, r) for r in many(statement["Resource"]))
+            hit = hit and any(like(resource, r) for r in expand(many(statement["Resource"]), context))
         if hit and conditions(statement.get("Condition", {}), context):
             if statement["Effect"] == "Deny":
                 return False
