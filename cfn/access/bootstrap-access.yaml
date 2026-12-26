@@ -3,13 +3,15 @@ Description: >-
   Generic AWS access bootstrap, one stack per account. Creates a change-set-only
   proposer role, a no-IAM CloudFormation execution role and two GitHub OIDC roles
   tied to immutable workflow tags. Also creates the private versioned template,
-  state and artifact buckets. Name this stack <Prefix>-access so it is outside the <Prefix>-bootstrap-* scope that these roles can manage.
+  state and artifact buckets, the pipeline for <Prefix>-app-* and <Prefix>-roles-*
+  stacks, the permissions boundaries it must use, and the layer publisher. Name
+  this stack <Prefix>-access so it is outside every scope that these roles can manage.
 
 Parameters:
   Prefix:
     Type: String
     AllowedPattern: '^[a-z][a-z0-9-]{1,11}$'
-    Description: Lowercase prefix for every role, stack and resource name.
+    Description: Lowercase prefix for every role, stack and resource name. No other prefix in the account may start with this one plus a hyphen.
   GitHubOrg:
     Type: String
     AllowedPattern: '^[A-Za-z0-9-]{1,39}$'
@@ -20,7 +22,7 @@ Parameters:
   WorkflowRepo:
     Type: String
     AllowedPattern: '^[A-Za-z0-9._-]{1,100}$'
-    Description: Repository that hosts bootstrap-propose.yml and bootstrap-execute.yml.
+    Description: Repository that hosts the bootstrap, roles and layer workflows (cloud-aws).
   WorkflowOrg:
     Type: String
     AllowedPattern: '^[A-Za-z0-9-]{1,39}$'
@@ -41,7 +43,7 @@ Parameters:
   WorkflowTag:
     Type: String
     AllowedPattern: '^v[1-9][0-9]*(\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?$'
-    Description: Immutable tag of the workflow repository, exactly as the caller pins it, for example v4 or v1.2.0.
+    Description: Immutable tag of the workflow repository, exactly as the caller pins it, for example v6 or v1.2.0. The roles and layer workflows need v6 or later.
   ProposerPrincipalArn:
     Type: String
     AllowedPattern: '^arn:aws[a-z-]*:iam::[0-9]{12}:(role|user)/.+$'
@@ -469,6 +471,727 @@ Resources:
                 token.actions.githubusercontent.com:ref: !Ref CallerRef
                 token.actions.githubusercontent.com:job_workflow_ref: !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/bootstrap-execute.yml@refs/tags/${WorkflowTag}'
 
+  # Permissions boundaries for the roles of the application and roles pipelines. Those pipelines use them and cannot write them.
+  # One policy serves every application: the tags of the role that acts say which resources are its own.
+  # A role without the tag matches nothing.
+  RuntimeCeiling:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Prefix}-runtime-ceiling'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OwnLogs
+            Effect: Allow
+            Action: [logs:CreateLogStream, logs:PutLogEvents]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${!aws:PrincipalTag/flowaxis:app}:log-stream:*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Prefix}-${!aws:PrincipalTag/flowaxis:app}:log-stream:*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Prefix}-${!aws:PrincipalTag/flowaxis:app}:log-stream:*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+          - Sid: ReadOwnParameters
+            Effect: Allow
+            Action: ssm:GetParameter
+            Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${!aws:PrincipalTag/flowaxis:parameters}/*'
+          - Sid: OverwriteOneParameter
+            Effect: Allow
+            Action: ssm:PutParameter
+            Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${!aws:PrincipalTag/flowaxis:parameters}/${!aws:PrincipalTag/flowaxis:writable}'
+            Condition:
+              StringEquals:
+                ssm:Overwrite: 'true'
+          # SecureString parameters use the account's aws/ssm key. The service and the parameter ARN, not a key ID, limit this.
+          - Sid: OwnParameterEncryption
+            Effect: Allow
+            Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
+            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+              StringLike:
+                kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${!aws:PrincipalTag/flowaxis:parameters}/*'
+          # Lambda decrypts the environment variables with the runtime role. The context, not a key ID, limits this.
+          - Sid: OwnEnvironment
+            Effect: Allow
+            Action: kms:Decrypt
+            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Condition:
+              StringLike:
+                kms:EncryptionContext:aws:lambda:FunctionArn:
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${!aws:PrincipalTag/flowaxis:app}'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+          # Use of the application's own resources. The policy of each role decides what it really gets.
+          - Sid: UseOwnResources
+            Effect: Allow
+            Action: [dynamodb:*Item, dynamodb:DescribeStream, dynamodb:DescribeTable, dynamodb:GetRecords, dynamodb:GetShardIterator,
+              dynamodb:PartiQL*, dynamodb:Query, dynamodb:Scan, events:PutEvents, lambda:InvokeFunction, s3:AbortMultipartUpload, s3:DeleteObject,
+              s3:GetObject, s3:GetObjectVersion, s3:ListBucket, s3:PutObject, secretsmanager:DescribeSecret, secretsmanager:GetSecretValue,
+              secretsmanager:PutSecretValue, sns:Publish, sqs:ChangeMessageVisibility, sqs:DeleteMessage, sqs:GetQueue*, sqs:ReceiveMessage,
+              sqs:SendMessage, states:DescribeExecution, states:StartExecution, states:StartSyncExecution, states:StopExecution]
+            Resource:
+              - !Sub 'arn:*:dynamodb:*:${AWS::AccountId}:table/${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:dynamodb:*:${AWS::AccountId}:table/${Prefix}-${!aws:PrincipalTag/flowaxis:app}/*'
+              - !Sub 'arn:*:dynamodb:*:${AWS::AccountId}:table/${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+              - !Sub 'arn:*:events:*:${AWS::AccountId}:event-bus/${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:events:*:${AWS::AccountId}:event-bus/${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${!aws:PrincipalTag/flowaxis:app}:*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}:*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+              - !Sub 'arn:*:s3:::${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:s3:::${Prefix}-${!aws:PrincipalTag/flowaxis:app}/*'
+              - !Sub 'arn:*:s3:::${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+              - !Sub 'arn:*:secretsmanager:*:${AWS::AccountId}:secret:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:secretsmanager:*:${AWS::AccountId}:secret:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+              - !Sub 'arn:*:sns:*:${AWS::AccountId}:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:sns:*:${AWS::AccountId}:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+              - !Sub 'arn:*:sqs:*:${AWS::AccountId}:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:sqs:*:${AWS::AccountId}:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+              - !Sub 'arn:*:states:*:${AWS::AccountId}:stateMachine:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:states:*:${AWS::AccountId}:stateMachine:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+              - !Sub 'arn:*:states:*:${AWS::AccountId}:execution:${Prefix}-${!aws:PrincipalTag/flowaxis:app}:*'
+              - !Sub 'arn:*:states:*:${AWS::AccountId}:execution:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+          - Sid: UseOwnTagged
+            Effect: Allow
+            Action: [cloudfront:CreateInvalidation, cognito-idp:Admin*, cognito-idp:DescribeUserPool*, cognito-idp:ListUsers*]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:ResourceTag/flowaxis:app': '${aws:PrincipalTag/flowaxis:app}'
+          - Sid: OwnMetrics
+            Effect: Allow
+            Action: cloudwatch:PutMetricData
+            Resource: '*'
+            Condition:
+              StringLike:
+                cloudwatch:namespace:
+                  - !Sub '${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+                  - !Sub '${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+                  - !Sub '${Prefix}-${!aws:PrincipalTag/flowaxis:app}/*'
+          - Sid: OwnSecretEncryption
+            Effect: Allow
+            Action: [kms:Decrypt, kms:GenerateDataKey]
+            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub 'secretsmanager.${AWS::Region}.amazonaws.com'
+              StringLike:
+                kms:EncryptionContext:SecretARN:
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+
+  # Upper limit for the publish, plan and apply roles of every application.
+  DeliveryCeiling:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Prefix}-delivery-ceiling'
+      PolicyDocument:
+        Version: '2012-10-17'
+        # The Allow statements have no Sid, which leaves room under the 6144 characters.
+        Statement:
+          # OwnObjects
+          - Effect: Allow
+            Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-artifacts-${AWS::AccountId}-${AWS::Region}/${!aws:PrincipalTag/flowaxis:app}/*'
+              - !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-tofu-state-${AWS::AccountId}-${AWS::Region}/${!aws:PrincipalTag/flowaxis:app}/*'
+          # ReleaseLock
+          - Effect: Allow
+            Action: s3:DeleteObject
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-tofu-state-${AWS::AccountId}-${AWS::Region}/${!aws:PrincipalTag/flowaxis:app}/*.tflock'
+          # ListState
+          - Effect: Allow
+            Action: s3:ListBucket
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-tofu-state-${AWS::AccountId}-${AWS::Region}'
+          # Wide on purpose, to fit the 6144 characters. The policies in lambda-app.yaml name the actions and the resources of these services.
+          # Services
+          - Effect: Allow
+            Action: [cloudwatch:*, dynamodb:*, events:*, logs:*, scheduler:*, secretsmanager:*, sns:*, sqs:*, states:*]
+            Resource: '*'
+          # State, artifact and template buckets, functions and roles of others stay out of reach of any policy.
+          # OwnNames
+          - Effect: Allow
+            Action: [iam:*, lambda:*, s3:*]
+            Resource:
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${!aws:PrincipalTag/flowaxis:app}:*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}:*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:layer:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:layer:${Prefix}-${!aws:PrincipalTag/flowaxis:app}:*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:layer:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+              - !Sub 'arn:*:s3:::${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:s3:::${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+              - !Sub 'arn:*:s3:::${Prefix}-${!aws:PrincipalTag/flowaxis:app}/*'
+              - !Sub 'arn:*:iam::${AWS::AccountId}:role/${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:iam::${AWS::AccountId}:role/${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+              - !Sub 'arn:*:iam::${AWS::AccountId}:policy/${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:iam::${AWS::AccountId}:policy/${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+          # OwnParameters
+          - Effect: Allow
+            Action: ssm:*
+            Resource: !Sub 'arn:*:ssm:*:${AWS::AccountId}:parameter/${Prefix}/${!aws:PrincipalTag/flowaxis:parameters}/*'
+          # Resources with a generated ID carry the application tag from their creation.
+          # OwnTagged
+          - Effect: Allow
+            Action: [acm:*, apigateway:*, cloudfront:*, cognito-identity:*, cognito-idp:*]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:ResourceTag/flowaxis:app': '${aws:PrincipalTag/flowaxis:app}'
+          # NewTagged
+          - Effect: Allow
+            Action: [acm:*, apigateway:POST, cloudfront:*, cognito-identity:*, cognito-idp:*, lambda:TagResource]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:RequestTag/flowaxis:app': '${aws:PrincipalTag/flowaxis:app}'
+          # ApiSharedPaths
+          - Effect: Allow
+            Action: apigateway:*
+            Resource:
+              - 'arn:*:apigateway:*::/domainnames'
+              - 'arn:*:apigateway:*::/tags/*'
+            Condition:
+              'Null':
+                'aws:RequestTag/flowaxis:app': 'true'
+          # OwnEventSources
+          - Effect: Allow
+            Action: lambda:*EventSourceMapping
+            Resource: '*'
+            Condition:
+              ArnLike:
+                lambda:FunctionArn:
+                  - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${!aws:PrincipalTag/flowaxis:app}'
+                  - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+                  - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+          # EventSourceTags
+          - Effect: Allow
+            Action: lambda:*Tag*
+            Resource: !Sub 'arn:*:lambda:*:${AWS::AccountId}:event-source-mapping:*'
+            Condition:
+              StringEquals:
+                'aws:ResourceTag/flowaxis:app': '${aws:PrincipalTag/flowaxis:app}'
+          # ReadLayers
+          - Effect: Allow
+            Action: lambda:GetLayerVersion
+            Resource: !Sub 'arn:*:lambda:*:${AWS::AccountId}:layer:${Prefix}-*:*'
+          # These reads accept neither a name nor a tag.
+          # ReadShared
+          - Effect: Allow
+            Action: [acm:List*, apigateway:GET, cloudfront:Get*, cloudfront:List*, cognito-idp:DescribeUserPoolDomain, lambda:ListTags,
+              ssm:DescribeParameters]
+            Resource: '*'
+          # DefaultKeys
+          - Effect: Allow
+            Action: [kms:CreateGrant, kms:Decrypt, kms:DescribeKey, kms:Encrypt, kms:GenerateDataKey]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                kms:ViaService:
+                  - !Sub 'lambda.${AWS::Region}.amazonaws.com'
+                  - !Sub 'secretsmanager.${AWS::Region}.amazonaws.com'
+                  - !Sub 'ssm.${AWS::Region}.amazonaws.com'
+          - Sid: RolesKeepTheBoundary
+            Effect: Deny
+            Action: [iam:CreateRole, iam:PutRolePolicy, iam:AttachRolePolicy, iam:PutRolePermissionsBoundary, iam:UpdateAssumeRolePolicy]
+            Resource: '*'
+            Condition:
+              ArnNotEquals:
+                iam:PermissionsBoundary:
+                  - !Ref RuntimeCeiling
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-${!aws:PrincipalTag/flowaxis:app}-boundary'
+          - Sid: NeverDropTheBoundary
+            Effect: Deny
+            Action: iam:DeleteRolePermissionsBoundary
+            Resource: '*'
+          # Other roles attach the invoke policies, so a new version would widen them.
+          - Sid: InvokePoliciesAreFixed
+            Effect: Deny
+            Action: [iam:CreatePolicyVersion, iam:SetDefaultPolicyVersion]
+            Resource: !Sub 'arn:*:iam::*:policy/${Prefix}-*-invoke-*'
+          - Sid: NeverThePipelineItself
+            Effect: Deny
+            NotAction: [iam:Get*, iam:List*]
+            Resource:
+              - !Sub 'arn:*:iam::*:role/${Prefix}-*-apply'
+              - !Sub 'arn:*:iam::*:role/${Prefix}-*-plan'
+              - !Sub 'arn:*:iam::*:role/${Prefix}-*-publish'
+              - !Sub 'arn:*:iam::*:policy/${Prefix}-*-boundary'
+              - !Sub 'arn:*:iam::*:policy/${Prefix}-*-guard'
+              - !Sub 'arn:*:iam::*:policy/${Prefix}-*-read'
+              - !Sub 'arn:*:iam::*:policy/${Prefix}-*-write'
+          - Sid: NeverTheWritableParameter
+            Effect: Deny
+            Action: ssm:*
+            Resource: !Sub 'arn:*:ssm:*:${AWS::AccountId}:parameter/${Prefix}/${!aws:PrincipalTag/flowaxis:parameters}/${!aws:PrincipalTag/flowaxis:writable}'
+          - Sid: KeepAppTag
+            Effect: Deny
+            Action: [iam:CreateRole, iam:TagRole]
+            Resource: '*'
+            Condition:
+              'Null':
+                aws:RequestTag/flowaxis:app: 'false'
+              StringNotEquals:
+                aws:RequestTag/flowaxis:app: '${aws:PrincipalTag/flowaxis:app}'
+          - Sid: KeepParametersTag
+            Effect: Deny
+            Action: [iam:CreateRole, iam:TagRole]
+            Resource: '*'
+            Condition:
+              'Null':
+                aws:RequestTag/flowaxis:parameters: 'false'
+              StringNotEquals:
+                aws:RequestTag/flowaxis:parameters: '${aws:PrincipalTag/flowaxis:parameters}'
+          - Sid: KeepWritableTag
+            Effect: Deny
+            Action: [iam:CreateRole, iam:TagRole]
+            Resource: '*'
+            Condition:
+              'Null':
+                aws:RequestTag/flowaxis:writable: 'false'
+              StringNotEquals:
+                aws:RequestTag/flowaxis:writable: '${aws:PrincipalTag/flowaxis:writable}'
+
+  # Upper limit for the roles that the calling repository defines in <Prefix>-roles-* stacks.
+  RolesCeiling:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Prefix}-roles-ceiling'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: Logs
+            Effect: Allow
+            Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:DescribeLogStreams, logs:PutLogEvents]
+            Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/${Prefix}/*'
+          - Sid: ReadParameters
+            Effect: Allow
+            Action: [ssm:GetParameter, ssm:GetParameters]
+            Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/*'
+          - Sid: DecryptParameters
+            Effect: Allow
+            Action: kms:Decrypt
+            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+              StringLike:
+                kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/*'
+          - Sid: InvokeFunctions
+            Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-*'
+
+  # CloudFormation uses this role for <Prefix>-app-* stacks. No name below matches a role or policy of this stack.
+  IamExecAppRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:source'
+          Value: !Sub '${WorkflowOrg}/${WorkflowRepo}'
+      RoleName: !Sub '${Prefix}-iam-exec-app'
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: bounded-roles
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: SetOnlyTheCeiling
+                Effect: Allow
+                Action: [iam:CreateRole, iam:PutRolePermissionsBoundary]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-publish'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-plan'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-apply'
+                Condition:
+                  ArnEquals:
+                    iam:PermissionsBoundary: !Ref DeliveryCeiling
+              - Sid: ChangeOnlyBoundedRoles
+                Effect: Allow
+                Action: [iam:DeleteRole, iam:DeleteRolePolicy, iam:PutRolePolicy, iam:UpdateAssumeRolePolicy, iam:UpdateRole, iam:UpdateRoleDescription]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-publish'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-plan'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-apply'
+                Condition:
+                  ArnLike:
+                    iam:PermissionsBoundary:
+                      - !Ref DeliveryCeiling
+                      - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-delivery-boundary'
+              - Sid: AttachOnlyOwnPolicies
+                Effect: Allow
+                Action: [iam:AttachRolePolicy, iam:DetachRolePolicy]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-publish'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-plan'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-apply'
+                Condition:
+                  ArnLike:
+                    iam:PermissionsBoundary:
+                      - !Ref DeliveryCeiling
+                      - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-delivery-boundary'
+                    iam:PolicyARN:
+                      - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-read'
+                      - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-write'
+                      - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-guard'
+              # IAM offers no boundary condition for these two.
+              - Sid: TagRoles
+                Effect: Allow
+                Action: [iam:TagRole, iam:UntagRole]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-publish'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-plan'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-apply'
+              - Sid: WritePolicies
+                Effect: Allow
+                Action: [iam:CreatePolicy, iam:CreatePolicyVersion, iam:DeletePolicy, iam:DeletePolicyVersion, iam:TagPolicy, iam:UntagPolicy]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-read'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-write'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-guard'
+              # Boundaries of stacks launched before the ceilings existed. They can go, but nobody here can write one.
+              - Sid: RemoveOldBoundaries
+                Effect: Allow
+                Action: [iam:DeletePolicy, iam:DeletePolicyVersion]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-boundary'
+              - Sid: ReadOwn
+                Effect: Allow
+                Action: [iam:Get*, iam:List*]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-publish'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-plan'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-apply'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-read'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-write'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-guard'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-boundary'
+              - Sid: NothingElseInIam
+                Effect: Deny
+                Action: iam:*
+                NotResource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-publish'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-plan'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*-apply'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-read'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-write'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-guard'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-boundary'
+              - Sid: NeverTheCeilings
+                Effect: Deny
+                NotAction: [iam:Get*, iam:List*]
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-ceiling'
+              - Sid: NoEscalation
+                Effect: Deny
+                Action: ['iam:DeleteRolePermissionsBoundary', 'iam:PassRole', 'organizations:*', 'sts:*']
+                Resource: '*'
+
+  # CloudFormation uses this role for <Prefix>-roles-* stacks.
+  IamExecRolesRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:source'
+          Value: !Sub '${WorkflowOrg}/${WorkflowRepo}'
+      RoleName: !Sub '${Prefix}-iam-exec-roles'
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: bounded-roles
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: SetOnlyTheCeiling
+                Effect: Allow
+                Action: [iam:CreateRole, iam:PutRolePermissionsBoundary]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-roles-*'
+                Condition:
+                  ArnEquals:
+                    iam:PermissionsBoundary: !Ref RolesCeiling
+              - Sid: ChangeOnlyBoundedRoles
+                Effect: Allow
+                Action: [iam:DeleteRole, iam:DeleteRolePolicy, iam:PutRolePolicy, iam:UpdateAssumeRolePolicy, iam:UpdateRole, iam:UpdateRoleDescription]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-roles-*'
+                Condition:
+                  ArnLike:
+                    iam:PermissionsBoundary: !Ref RolesCeiling
+              - Sid: AttachOnlyOwnPolicies
+                Effect: Allow
+                Action: [iam:AttachRolePolicy, iam:DetachRolePolicy]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-roles-*'
+                Condition:
+                  ArnLike:
+                    iam:PermissionsBoundary: !Ref RolesCeiling
+                    iam:PolicyARN:
+                      - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-roles-*'
+              # IAM offers no boundary condition for these two.
+              - Sid: TagRoles
+                Effect: Allow
+                Action: [iam:TagRole, iam:UntagRole]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-roles-*'
+              - Sid: WritePolicies
+                Effect: Allow
+                Action: [iam:CreatePolicy, iam:CreatePolicyVersion, iam:DeletePolicy, iam:DeletePolicyVersion, iam:TagPolicy, iam:UntagPolicy]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-roles-*'
+              - Sid: ReadOwn
+                Effect: Allow
+                Action: [iam:Get*, iam:List*]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-roles-*'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-roles-*'
+              - Sid: NothingElseInIam
+                Effect: Deny
+                Action: iam:*
+                NotResource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-roles-*'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-roles-*'
+              - Sid: NeverTheCeilings
+                Effect: Deny
+                NotAction: [iam:Get*, iam:List*]
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*-ceiling'
+              - Sid: NoEscalation
+                Effect: Deny
+                Action: ['iam:DeleteRolePermissionsBoundary', 'iam:PassRole', 'organizations:*', 'sts:*']
+                Resource: '*'
+
+  IamProposerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:source'
+          Value: !Sub '${WorkflowOrg}/${WorkflowRepo}'
+      RoleName: !Sub '${Prefix}-iam-proposer'
+      MaxSessionDuration: 3600
+      Policies:
+        - PolicyName: propose-role-changesets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ProposeApps
+                Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Prefix}-app-*/*'
+                Condition:
+                  ArnEquals:
+                    cloudformation:RoleArn: !GetAtt IamExecAppRole.Arn
+              - Sid: ProposeRoles
+                Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Prefix}-roles-*/*'
+                Condition:
+                  ArnEquals:
+                    cloudformation:RoleArn: !GetAtt IamExecRolesRole.Arn
+              - Sid: ReadOwnStacks
+                Effect: Allow
+                Action: [cloudformation:DescribeChangeSet, cloudformation:DescribeStacks, cloudformation:GetTemplate]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Prefix}-app-*/*'
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Prefix}-roles-*/*'
+              - Sid: TemplateOnlyFromReviewedPrefix
+                Effect: Deny
+                Action: cloudformation:CreateChangeSet
+                Resource: '*'
+                Condition:
+                  StringNotLike:
+                    cloudformation:TemplateUrl: !Sub 'https://${Prefix}-templates-${AWS::AccountId}-${AWS::Region}.s3.${AWS::Region}.amazonaws.com/roles/*'
+              - Sid: ResourceTypesRequired
+                Effect: Deny
+                Action: cloudformation:CreateChangeSet
+                Resource: '*'
+                Condition:
+                  'Null':
+                    cloudformation:ResourceTypes: 'true'
+              - Sid: ResourceTypesAllowlist
+                Effect: Deny
+                Action: cloudformation:CreateChangeSet
+                Resource: '*'
+                Condition:
+                  ForAnyValue:StringNotLike:
+                    cloudformation:ResourceTypes: [AWS::IAM::ManagedPolicy, AWS::IAM::Role]
+              # An import would bring an existing role into a stack.
+              - Sid: NeverImport
+                Effect: Deny
+                Action: cloudformation:CreateChangeSet
+                Resource: '*'
+                Condition:
+                  'Null':
+                    cloudformation:ImportResourceTypes: 'false'
+              - Sid: PublishTemplates
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-templates-${AWS::AccountId}-${AWS::Region}/roles/*'
+                Condition:
+                  'Null':
+                    s3:if-none-match: 'false'
+              # CloudFormation reads the template with the permissions of the caller.
+              - Sid: ReadTemplates
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-templates-${AWS::AccountId}-${AWS::Region}/roles/*'
+              - Sid: PassOnlyTheExecRoles
+                Effect: Allow
+                Action: iam:PassRole
+                Resource:
+                  - !GetAtt IamExecAppRole.Arn
+                  - !GetAtt IamExecRolesRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: cloudformation.amazonaws.com
+              - Sid: NeverExecuteOrDelete
+                Effect: Deny
+                Action:
+                  - cloudformation:CreateStack
+                  - cloudformation:UpdateStack
+                  - cloudformation:DeleteStack
+                  - cloudformation:SetStackPolicy
+                  - cloudformation:UpdateTerminationProtection
+                  - cloudformation:ExecuteChangeSet
+                Resource: '*'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}@${GitHubOrgId}/${CallerRepo}@${CallerRepoId}:environment:${Prefix}-iam-propose'
+                token.actions.githubusercontent.com:ref: !Ref CallerRef
+                token.actions.githubusercontent.com:job_workflow_ref: !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/roles-propose.yml@refs/tags/${WorkflowTag}'
+
+  IamExecutorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:source'
+          Value: !Sub '${WorkflowOrg}/${WorkflowRepo}'
+      RoleName: !Sub '${Prefix}-iam-executor'
+      MaxSessionDuration: 3600
+      Policies:
+        - PolicyName: execute-role-changesets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ExecuteReviewed
+                Effect: Allow
+                Action:
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:GetTemplate
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Prefix}-app-*/*'
+                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Prefix}-roles-*/*'
+              - Sid: NeverChangeDirectly
+                Effect: Deny
+                Action:
+                  - cloudformation:CreateStack
+                  - cloudformation:UpdateStack
+                  - cloudformation:DeleteStack
+                  - cloudformation:SetStackPolicy
+                  - cloudformation:UpdateTerminationProtection
+                  - cloudformation:CreateChangeSet
+                Resource: '*'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}@${GitHubOrgId}/${CallerRepo}@${CallerRepoId}:environment:${Prefix}-iam-apply'
+                token.actions.githubusercontent.com:ref: !Ref CallerRef
+                token.actions.githubusercontent.com:job_workflow_ref: !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/roles-execute.yml@refs/tags/${WorkflowTag}'
+
+  LayerPublisherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:source'
+          Value: !Sub '${WorkflowOrg}/${WorkflowRepo}'
+      RoleName: !Sub '${Prefix}-layer-publisher'
+      MaxSessionDuration: 3600
+      Policies:
+        - PolicyName: create-layer-archives
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: CreateOnly
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-templates-${AWS::AccountId}-${AWS::Region}/layers/*'
+                Condition:
+                  'Null':
+                    s3:if-none-match: 'false'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}@${GitHubOrgId}/${CallerRepo}@${CallerRepoId}:environment:${Prefix}-layer-publish'
+                token.actions.githubusercontent.com:ref: !Ref CallerRef
+                token.actions.githubusercontent.com:job_workflow_ref: !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/layer-publish.yml@refs/tags/${WorkflowTag}'
+
 Outputs:
   TemplateBucketName:
     Value: !Ref TemplateBucketResource
@@ -484,3 +1207,13 @@ Outputs:
     Value: !GetAtt WorkflowProposerRole.Arn
   ExecutorRoleArn:
     Value: !GetAtt ExecutorRole.Arn
+  IamProposerRoleArn:
+    Value: !GetAtt IamProposerRole.Arn
+  IamExecutorRoleArn:
+    Value: !GetAtt IamExecutorRole.Arn
+  LayerPublisherRoleArn:
+    Value: !GetAtt LayerPublisherRole.Arn
+  RuntimeCeilingArn:
+    Value: !Ref RuntimeCeiling
+  RolesCeilingArn:
+    Value: !Ref RolesCeiling

@@ -13,23 +13,69 @@ Draft for review. Nothing here is applied by CI and nothing runs against AWS fro
 | `<Prefix>-workflow-executor` | GitHub OIDC, workflow `bootstrap-execute.yml` at `refs/tags/<WorkflowTag>` and environment `<Prefix>-bootstrap-apply` | Execute and read change sets on `<Prefix>-bootstrap-*` stacks. Cannot create, update or delete stacks. |
 | `<Prefix>-cfn-exec` | CloudFormation only | Create Lambda layer versions, plain SSM parameters and log groups under the prefix. Explicit deny on `iam:*`, `sts:AssumeRole` and `organizations:*`. |
 
-Both GitHub roles accept only runs from `CallerRef` (default `refs/heads/main`) and the immutable subject format `repo:<org>@<org id>/<repo>@<repo id>:environment:<name>`, which GitHub uses for repositories created after 2026-07-15. An older repository has to opt in to that format first.
+| `<Prefix>-iam-proposer` | GitHub OIDC, `roles-propose.yml`, environment `<Prefix>-iam-propose` | Create change sets on `<Prefix>-app-*` and `<Prefix>-roles-*` stacks, with templates under `roles/` and only `AWS::IAM::Role` and `AWS::IAM::ManagedPolicy`. Cannot execute or import. |
+| `<Prefix>-iam-executor` | GitHub OIDC, `roles-execute.yml`, environment `<Prefix>-iam-apply` | Execute and read change sets on the same stacks. Cannot create them. |
+| `<Prefix>-iam-exec-app` | CloudFormation, for `<Prefix>-app-*` | Write the roles `<Prefix>-*-publish`, `-plan` and `-apply` with the boundary `<Prefix>-delivery-ceiling`, and the policies `<Prefix>-*-read`, `-write` and `-guard`. |
+| `<Prefix>-iam-exec-roles` | CloudFormation, for `<Prefix>-roles-*` | Write the roles and policies `<Prefix>-roles-*`, the roles with the boundary `<Prefix>-roles-ceiling`. |
+| `<Prefix>-layer-publisher` | GitHub OIDC, `layer-publish.yml`, environment `<Prefix>-layer-publish` | Create objects under `layers/` in the template bucket without overwriting. Cannot read anything. |
+
+All GitHub roles accept only runs from `CallerRef` (default `refs/heads/main`) and the immutable subject format `repo:<org>@<org id>/<repo>@<repo id>:environment:<name>`, which GitHub uses for repositories created after 2026-07-15. An older repository has to opt in to that format first.
 
 The stack also creates two private, versioned buckets: `<Prefix>-tofu-state-<account>-<region>` and `<Prefix>-artifacts-<account>-<region>`.
 
-Because change sets are created without capabilities, CloudFormation also refuses any template that would create IAM resources.
+Change sets on `<Prefix>-bootstrap-*` are created without capabilities, so CloudFormation also refuses any template there that would create IAM resources. `<Prefix>-cfn-exec` still has no IAM permission.
+
+## Stacks with roles
+
+A pipeline that writes roles must not write its own limits. The limits therefore live here, in the stack that only a human updates:
+
+| Policy | Limits |
+|---|---|
+| `<Prefix>-delivery-ceiling` | publish, plan and apply roles of every application |
+| `<Prefix>-runtime-ceiling` | roles that an application's root module creates |
+| `<Prefix>-roles-ceiling` | roles of `<Prefix>-roles-*` stacks: logs under `/<Prefix>/`, reads of `/<Prefix>/*` parameters and invocation of `<Prefix>-*` functions |
+
+One policy serves every application because it compares names and tags with the tag `flowaxis:app` of the role that acts. A role without that tag matches nothing. `flowaxis:parameters` and `flowaxis:writable` do the same for the parameter path and the writable parameter.
+
+IAM enforces these rules, not only the workflow:
+
+- Creating a role, or changing its boundary, needs the exact ceiling. Changing any other part of a role needs a role that already has it. In `<Prefix>-app-*` a role with the boundary of `v6` may also change, so that it can move to the ceiling.
+- Nobody in the pipeline can write a ceiling or an old boundary, remove a boundary, pass a role, or touch the roles of this stack, the OIDC provider, IAM users or names outside the prefix.
+- Each stack scope works only with its own execution role.
+
+IAM has no condition for some things. `roles-propose.yml` and the reviewer check them: the content of trusts and policies, which application a tag names, and that one application's stack does not name another's roles.
+
+A role for `<Prefix>-roles-<name>` is defined in the calling repository:
+
+```yaml
+Resources:
+  Reports:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${Prefix}-roles-reports'
+      PermissionsBoundary: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-roles-ceiling'
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+```
+
+Service coverage of `<Prefix>-roles-ceiling` grows only by a change here and a manual update of this stack.
 
 ## One Lambda application
 
-`access/lambda-app.yaml` is launched once per application and account, as `<Prefix>-app-<App>`, after the access stack. It creates:
+`access/lambda-app.yaml` is launched once per application and account, as `<Prefix>-app-<App>`, after the access stack. `roles-propose.yml` and `roles-execute.yml` of `cloud-aws` do it. It creates:
 
 | Name | Used by | What it can do |
 |---|---|---|
 | `<Prefix>-<App>-publish` | `cloud-aws` `lambda-publish.yml@<PublishTag>`, environment `<Environment>-publish` | Create objects under `<App>/` in the artifact bucket without overwriting, and read them back. |
 | `<Prefix>-<App>-plan` | `iac-opentofu` `deploy.yml@<DeployTag>`, environment `<Environment>-plan` | Read the state, the artifact, the current function, role and log group, and the complementary infrastructure below. |
 | `<Prefix>-<App>-apply` | same workflow, environment `<Environment>` | Change that function, its log group, its runtime role, its `invoke-*` policies and the complementary infrastructure below. |
-| `<Prefix>-<App>-boundary` | runtime role `<Prefix>-<App>-runtime` | Own logs, own environment decryption and use of the application's own resources. With `ParameterNamespace`, also read `/<Prefix>/<ParameterNamespace>/`, including `SecureString` values, and overwrite only `WritableParameter`. |
-| `<Prefix>-<App>-delivery-boundary` | the three roles above | Upper limit: this application's names, tags and parameters. Denies widening any identity. |
+| `<Prefix>-runtime-ceiling` (access stack) | runtime role `<Prefix>-<App>-runtime` | Own logs, own environment decryption and use of the application's own resources. With `ParameterNamespace`, also read `/<Prefix>/<ParameterNamespace>/`, including `SecureString` values, and overwrite only `WritableParameter`. |
+| `<Prefix>-delivery-ceiling` (access stack) | the three roles above | Upper limit: this application's names, tags and parameters. Denies widening any identity. |
 | `<Prefix>-<App>-guard` | plan and apply | Only denies: data, public buckets, the application tag and `WritableParameter`. |
 | `<Prefix>-<App>-*-read` | plan and apply | Actions that read the complementary infrastructure. |
 | `<Prefix>-<App>-*-write` | apply | Actions that change it. |
@@ -66,7 +112,7 @@ provider "aws" {
 
 Every S3 object of the root module also needs that tag. Plan and Apply read only objects that carry it, so files that the application stored stay unread.
 
-Every role needs `permissions_boundary` set to the `RuntimeBoundaryArn` output, and its name must not end in `-publish`, `-plan` or `-apply`. Policy names must not end in `-boundary`, `-guard`, `-read` or `-write`. Those endings belong to this stack.
+Every role needs `permissions_boundary` set to the `RuntimeBoundaryArn` output, which is `<Prefix>-runtime-ceiling`. It also needs the tag `flowaxis:app = <App>`, and `flowaxis:parameters = <ParameterNamespace>` and `flowaxis:writable = <WritableParameter>` when it uses them: without the tag the ceiling allows nothing. Its name must not end in `-publish`, `-plan` or `-apply`. Policy names must not end in `-boundary`, `-guard`, `-read` or `-write`. Those endings belong to this stack.
 
 The runtime boundary lets a function use every own resource. The policy of its role still decides what it really gets.
 
@@ -99,9 +145,20 @@ Always denied: the pipeline roles and policies, the OIDC provider, the `<Prefix>
 - The functions of the application may read its data and write `WritableParameter`. Apply deploys their code, so the review of the plan protects that data too.
 - A resource deleted outside OpenTofu may give 403 instead of 404 on the next plan, because the tag no longer exists. Remove it from the state.
 
-#### Update from `v5`
+## Migrate to `v7`
 
-Update the existing stack `<Prefix>-app-<App>` with the new template, the same parameters and `CAPABILITY_NAMED_IAM`. Role names, both boundary names and the outputs stay, and no existing resource needs a new tag. The change set must show no replacement: it adds seven managed policies and modifies the others in place. The template exceeds the 51,200 bytes that the CLI accepts in `--template-body`. Upload it in the console, or run `aws cloudformation deploy` with `--s3-bucket`.
+Do these steps in order. `v7` needs `cloud-aws` `v6`; `iac-opentofu` stays on `v2`.
+
+1. **Bring each application stack to `v6` first**, if it is still on `v5`: update `<Prefix>-app-<App>` with the `v6` template, the same parameters and `CAPABILITY_NAMED_IAM`. `v6` changes the two boundaries of the application, and the pipeline cannot write a boundary. A stack on `v5` is refused later.
+2. **Create three environments** in the calling repository: `<Prefix>-iam-propose`, `<Prefix>-iam-apply` and `<Prefix>-layer-publish`. Limit them to `main` and require reviewers on `<Prefix>-iam-apply`.
+3. **Update `<Prefix>-access` by hand one last time**, with the `v7` template and `CAPABILITY_NAMED_IAM`. Change one parameter: `WorkflowTag`, from `v5` to `v6`. Keep every other value, above all `CreateOidcProvider`: another value there would remove or duplicate the provider. The change set must show five new roles, three new policies and changes in place, with no removal and no replacement. The template exceeds the 51,200 bytes of `--template-body`: upload it in the console, or run `aws cloudformation deploy` with `--s3-bucket`.
+4. **Pin the callers** of `bootstrap-propose.yml` and `bootstrap-execute.yml` to `cloud-aws` `v6`. The trust no longer accepts `v5`.
+5. **Adopt each application stack** with `roles-propose.yml`, the current parameters and `KeepOldBoundaries=true`. Roles and policies stay: the change set moves the three roles to `<Prefix>-delivery-ceiling`, adds their tags and changes policies in place. Without `KeepOldBoundaries=true` it would remove the two old boundaries, and `roles-execute.yml` refuses that.
+6. **Move the runtime roles** when convenient: add the tags above, switch `permissions_boundary` to `<Prefix>-runtime-ceiling` and apply. When no role uses the old boundaries, propose `KeepOldBoundaries=false` and execute with `allow-remove`.
+
+New applications start at the pipeline with `KeepOldBoundaries=false`.
+
+A new tag of `iac-opentofu` or `cloud-aws` for one application changes `DeployTag` or `PublishTag`, which goes through the pipeline. A new tag for the `bootstrap-*`, `roles-*` and `layer-publish` workflows changes the trust of the pipeline itself, so it always needs a manual update of `<Prefix>-access`. Update it only when you need the new version.
 
 ## Rules the templates enforce
 
@@ -109,7 +166,7 @@ Update the existing stack `<Prefix>-app-<App>` with the new template, the same p
 - Every managed resource keeps `DeletionPolicy` and `UpdateReplacePolicy` set to `Retain`.
 - `cloudformation:RoleArn` conditions only `CreateChangeSet`. The other proposer actions never send that key.
 - A change set must declare its resource types. Pair this template with a `bootstrap-propose.yml` that passes `--resource-types`: the tags `v2` and `v3` of `cloud-aws` do not, and `v4` still declares the KMS types, so this policy denies all three. It needs `v5` or later.
-- The access stack is outside the `<Prefix>-bootstrap-*` scope, so the pipeline cannot change its own trust.
+- The access stack is outside the `<Prefix>-bootstrap-*`, `<Prefix>-app-*` and `<Prefix>-roles-*` scopes, so no pipeline can change its own trust.
 - SSM `SecureString` is not created here because CloudFormation cannot create it.
 
 ## Parameters
@@ -129,4 +186,4 @@ The negative fixtures in `tests/cfn/negative/` must fail the stack rules: one co
 
 ## Limits
 
-Not tested against a real account, and the policies were not run through IAM Access Analyzer. Creating a tagged resource is the least certain part: the policy accepts a tag request only while the ARN ends in the literal `*` of a resource without an ID, which AWS does not document for every service. If it differs, the creation fails closed. The OIDC `job_workflow_ref` condition and the `cloudformation:*` condition keys should be confirmed in a disposable account before first use. Creating the access stack creates IAM roles and needs a separate authorization.
+Not tested against a real account, and the policies were not run through IAM Access Analyzer. No `Prefix` in an account may start with another one plus `-`: the names of the longer one would match the shorter one. Do not attach a policy written by the pipeline to a role without a boundary. The layer publisher cannot read, so it cannot compare an object that already exists. Creating a tagged resource is the least certain part: the policy accepts a tag request only while the ARN ends in the literal `*` of a resource without an ID, which AWS does not document for every service. If it differs, the creation fails closed. The OIDC `job_workflow_ref` condition and the `cloudformation:*` condition keys should be confirmed in a disposable account before first use. Creating the access stack creates IAM roles and needs a separate authorization.
