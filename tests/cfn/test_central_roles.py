@@ -2,13 +2,18 @@
 import json
 import unittest
 
-from policy import ACCOUNT, REGION
+from policy import ACCOUNT, REGION, decide
 from test_lambda_app import load_access
 
 ME, OTHER = "repository_id:20", "repository_id:30"
 IAM = f"arn:aws:iam::{ACCOUNT}:"
 STATE, ARTIFACTS = f"fx-tofu-state-{ACCOUNT}-{REGION}", f"fx-artifacts-{ACCOUNT}-{REGION}"
 CEILING = IAM + "policy/fx-runtime-ceiling"
+API = f"arn:aws:apigateway:{REGION}::/apis/abc"
+BUS = f"arn:aws:events:{REGION}:{ACCOUNT}:event-bus/fx-api"
+POOL = f"arn:aws:cognito-idp:{REGION}:{ACCOUNT}:userpool/{REGION}_x"
+TABLE = f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/fx-api"
+TOPIC = f"arn:aws:sns:{REGION}:{ACCOUNT}:fx-api-alerts"
 FUNCTION = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:api"
 QUEUE = f"arn:aws:sqs:{REGION}:{ACCOUNT}:fx-api-jobs"
 SECRET = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:fx-api-key-AbCdEf"
@@ -193,7 +198,7 @@ class OwnerLockTests(CentralCase):
     CHANGES = (("lambda:UpdateFunctionCode", FUNCTION), ("lambda:DeleteFunction", FUNCTION), ("sqs:DeleteQueue", QUEUE),
                ("secretsmanager:PutSecretValue", SECRET), ("apigateway:DELETE", f"arn:aws:apigateway:{REGION}::/apis/abc"),
                ("cognito-idp:DeleteUserPool", f"arn:aws:cognito-idp:{REGION}:{ACCOUNT}:userpool/x"))
-    READS = (("lambda:GetFunction", FUNCTION), ("sqs:GetQueueAttributes", QUEUE), ("secretsmanager:GetSecretValue", SECRET),
+    READS = (("lambda:GetFunction", FUNCTION), ("secretsmanager:GetSecretValue", SECRET),
              ("ssm:GetParameter", f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/fx/api/key"))
 
     def test_only_the_owner_reads_and_changes(self):
@@ -232,13 +237,32 @@ class OwnerLockTests(CentralCase):
                                      ("lambda:InvokeFunction", FUNCTION), ("s3:PutBucketAcl", "arn:aws:s3:::fx-api")):
                 self.check(False, role, action, resource, **{TAG: ME})
 
-    def test_a_function_never_uses_what_another_repository_tagged(self):
-        from policy import decide
-        ceiling = self.template.managed(CEILING)
-        role = {"aws:PrincipalTag/flowaxis:app": "api"}
-        for principal, resource, expected in ((ME, ME, True), (ME, OTHER, False), (ME, None, True), (None, OTHER, True)):
-            context = {**role, **({"aws:PrincipalTag/flowaxis:repo": principal} if principal else {}), **({TAG: resource} if resource else {})}
-            self.assertEqual(decide(ceiling, "sqs:SendMessage", QUEUE, context), expected, (principal, resource))
+    def test_settings_of_the_others_can_be_looked_up(self):
+        for action, resource in (("sqs:GetQueueAttributes", QUEUE), ("sns:GetTopicAttributes", TOPIC), ("dynamodb:DescribeTable", TABLE),
+                                 ("events:DescribeEventBus", BUS), ("apigateway:GET", API), ("cognito-idp:DescribeUserPool", POOL)):
+            for role in ("PlanRole", "ApplyRole"):
+                self.check(True, role, action, resource, **{TAG: OTHER})
+
+    def test_a_shared_api_and_topic_take_additions_of_the_others(self):
+        domain = f"arn:aws:apigateway:{REGION}::/domainnames/api.example.com"
+        added = [("apigateway:POST", API + "/routes"), ("apigateway:PATCH", API + "/routes/r1"), ("apigateway:DELETE", API + "/routes/r1"),
+                 ("apigateway:POST", API + "/integrations"), ("apigateway:DELETE", API + "/integrations/i1"),
+                 ("apigateway:POST", domain + "/apimappings"), ("sns:Subscribe", TOPIC), ("sns:Unsubscribe", TOPIC),
+                 ("sns:SetSubscriptionAttributes", TOPIC)]
+        for action, resource in added:
+            self.check(True, "ApplyRole", action, resource, **{TAG: OTHER})
+            self.check(False, "PlanRole", action, resource, **{TAG: OTHER})
+        for action, resource in (("apigateway:PATCH", API), ("apigateway:DELETE", API), ("apigateway:PATCH", API + "/stages/live"),
+                                 ("apigateway:POST", API + "/authorizers"), ("apigateway:DELETE", domain), ("apigateway:PATCH", domain),
+                                 ("sns:DeleteTopic", TOPIC), ("sns:SetTopicAttributes", TOPIC), ("sns:AddPermission", TOPIC),
+                                 ("sqs:SetQueueAttributes", QUEUE), ("dynamodb:UpdateTable", TABLE), ("dynamodb:DeleteTable", TABLE),
+                                 ("events:DeleteEventBus", BUS), ("events:PutPermission", BUS), ("cognito-idp:UpdateUserPool", POOL),
+                                 ("iam:PutRolePolicy", IAM + "role/fx-billing"), ("iam:DeleteRole", IAM + "role/fx-billing"),
+                                 ("iam:CreatePolicyVersion", IAM + "policy/fx-billing"), ("iam:DeletePolicy", IAM + "policy/fx-billing")):
+            context = {TAG: OTHER, "iam:PermissionsBoundary": CEILING}
+            self.check(False, "ApplyRole", action, resource, **context)
+            # The same request on an own resource passes, except for the action that no role has.
+            self.check(action != "events:PutPermission", "ApplyRole", action, resource, **{**context, TAG: ME})
 
     def test_policies_compare_with_the_subject_only(self):
         # Of the claims of GitHub, AWS keeps the subject in the session. Any other one would match nothing.
@@ -246,6 +270,64 @@ class OwnerLockTests(CentralCase):
             if resource["Type"] in ("AWS::IAM::ManagedPolicy", "AWS::S3::BucketPolicy"):
                 text = json.dumps(resource).replace(SUB, "")
                 self.assertNotIn("token.actions.githubusercontent.com:", text, name)
+
+
+class SharedUseTests(CentralCase):
+    """A function uses what any application of the prefix owns, and changes nothing of it."""
+    ROLE = {"aws:PrincipalTag/flowaxis:app": "api", "aws:PrincipalTag/flowaxis:repo": ME}
+
+    def use(self, expected, action, resource, **context):
+        with self.subTest(action=action, resource=resource, context=context):
+            self.assertEqual(decide(self.template.managed(CEILING), action, resource, {**self.ROLE, TAG: OTHER, **context}), expected)
+
+    @staticmethod
+    def arn(service, name, account=ACCOUNT):
+        return f"arn:aws:{service}:{REGION}:{account}:{name}"
+
+    def shared(self, prefix="fx", account=ACCOUNT):
+        named = [("sqs:SendMessage", "sqs", "{}-billing"), ("sqs:ReceiveMessage", "sqs", "{}-billing"), ("sqs:DeleteMessage", "sqs", "{}-billing"),
+                 ("sns:Publish", "sns", "{}-billing"), ("events:PutEvents", "events", "event-bus/{}-billing"),
+                 ("lambda:InvokeFunction", "lambda", "function:{}-billing"), ("lambda:InvokeFunction", "lambda", "function:{}-billing:live"),
+                 ("states:StartExecution", "states", "stateMachine:{}-billing"), ("states:DescribeExecution", "states", "execution:{}-billing:1"),
+                 ("dynamodb:PutItem", "dynamodb", "table/{}-billing"), ("dynamodb:Query", "dynamodb", "table/{}-billing/index/date"),
+                 ("dynamodb:GetRecords", "dynamodb", "table/{}-billing/stream/1"), ("ssm:GetParameter", "ssm", "parameter/{}/billing/key"),
+                 ("secretsmanager:GetSecretValue", "secretsmanager", "secret:{}-billing-AbCdEf")]
+        return [(action, self.arn(service, name.format(prefix), account)) for action, service, name in named]
+
+    def test_every_application_of_the_prefix_is_shared(self):
+        for action, resource in self.shared() + [("s3:GetObject", "arn:aws:s3:::fx-billing/a"), ("s3:PutObject", "arn:aws:s3:::fx-billing/a"),
+                                                 ("execute-api:Invoke", self.arn("execute-api", "abc/live/GET/x")), ("dynamodb:ListStreams", "*")]:
+            self.use(True, action, resource)
+
+    def test_another_prefix_or_account_is_not(self):
+        for action, resource in self.shared("zz") + self.shared(account="444455556666") + [
+                ("s3:GetObject", "arn:aws:s3:::zz-billing/a"), ("execute-api:Invoke", self.arn("execute-api", "abc/live/GET/x", "444455556666"))]:
+            self.use(False, action, resource)
+
+    def test_the_prefix_tag_opens_what_has_no_prefix_in_the_arn(self):
+        for action, resource in (("cognito-idp:AdminGetUser", POOL), ("lambda:InvokeFunction", self.arn("lambda", "function:billing"))):
+            self.use(True, action, resource, **{"aws:ResourceTag/flowaxis:prefix": "fx"})
+            self.use(False, action, resource, **{"aws:ResourceTag/flowaxis:prefix": "zz"})
+            self.use(False, action, resource)
+
+    def test_nothing_of_another_application_changes(self):
+        for action, resource in (("sqs:DeleteQueue", QUEUE), ("sqs:PurgeQueue", QUEUE), ("sqs:SetQueueAttributes", QUEUE), ("sns:Subscribe", TOPIC),
+                                 ("dynamodb:DeleteTable", TABLE), ("events:DeleteEventBus", BUS), ("apigateway:POST", API + "/routes"),
+                                 ("lambda:UpdateFunctionCode", self.arn("lambda", "function:fx-billing")), ("s3:DeleteBucket", "arn:aws:s3:::fx-billing"),
+                                 ("s3:PutBucketPolicy", "arn:aws:s3:::fx-billing"), ("cognito-idp:DeleteUserPool", POOL),
+                                 ("secretsmanager:PutSecretValue", self.arn("secretsmanager", "secret:fx-billing-AbCdEf")),
+                                 ("ssm:PutParameter", self.arn("ssm", "parameter/fx/billing/key")),
+                                 ("logs:PutLogEvents", self.arn("logs", "log-group:/aws/lambda/fx-billing:log-stream:x")),
+                                 ("iam:PassRole", IAM + "role/fx-billing"), ("sts:AssumeRole", IAM + "role/fx-billing"),
+                                 ("iam:PutRolePolicy", IAM + "role/fx-billing"), ("iam:CreatePolicyVersion", IAM + "policy/fx-billing")):
+            self.use(False, action, resource, **{"aws:ResourceTag/flowaxis:prefix": "fx", "ssm:Overwrite": "true"})
+
+    def test_the_buckets_of_the_pipeline_stay_closed(self):
+        for name in ("tofu-state", "artifacts", "templates"):
+            bucket = f"arn:aws:s3:::fx-{name}-{ACCOUNT}-{REGION}"
+            for action, resource in (("s3:GetObject", bucket + "/a"), ("s3:PutObject", bucket + "/a"), ("s3:DeleteObject", bucket + "/a"),
+                                     ("s3:ListBucket", bucket)):
+                self.use(False, action, resource)
 
 
 if __name__ == "__main__":

@@ -36,11 +36,31 @@ Every repository of `GitHubOrg` uses the same three roles, so a new repository n
 1. **State, registry and artifacts.** The keys start with `repository_id:<ID>`. The identity policies and the bucket policies compare them with the subject of the token, so a repository reaches only its own. The registries `repository_id:<ID>.resources.json` have only names, and every repository may read them.
 2. **Runtime roles.** A role needs the boundary `<Prefix>-runtime-ceiling` and the tag `flowaxis:repo` of its creator. Nobody removes either one.
 3. **The pipeline itself.** Its roles, policies, buckets and OIDC provider do not change from a pipeline.
-4. **Tags.** What carries `flowaxis:repo` of another repository can be neither read nor changed, and nobody can sign with the ID of another. `iac-opentofu` puts the tag on every resource.
+4. **Tags.** What carries `flowaxis:repo` of another repository cannot be changed, nor its values read, and nobody can sign with the ID of another. `iac-opentofu` puts the tag on every resource. [Shared use](#shared-use) lists what is open.
 
 Each repository must ask GitHub for the subject `repository_id:<ID>`, because it is the only claim that AWS keeps in the session. A token in the default format is refused. The setup is in `docs/pipeline-v2.md` of `flowaxis-dev/core`.
 
+### Shared use
+
+Applications of the same prefix and account share everything they use. Only roles and policies belong to one application. No list and no approval is needed: the policy of the application's own runtime role names what it uses.
+
+| | Open to every application of the prefix | Only the owner |
+|---|---|---|
+| Runtime role | Queues, topics, event buses, functions, state machines, HTTP and REST APIs, tables, buckets, Cognito users, and reading secrets and parameters | Logs, metrics, and writing the value of a secret or parameter |
+| Apply | Routes and integrations in an HTTP API, mappings in a domain name, subscriptions to a topic | Everything else: deleting or changing the settings of a resource, and any role or policy |
+| Plan and Apply | Settings of APIs, queues, topics, tables, event buses and user pools, for `data` blocks | Values, code and policies |
+
+- **What identifies the prefix.** The name `<Prefix>-*`, or the tag `flowaxis:prefix`, which `iac-opentofu` `v3.2` puts on every resource. Cognito, CloudFront and functions with another name need the tag, so they open to the others only after the next apply of their owner.
+- **Secrets are shared too.** Every repository of `GitHubOrg` writes the policy of its own role, so it can read every secret and parameter under the prefix. Keep a secret that others must not see under another prefix or in another account.
+- **Data too.** Any function whose policy says so can write or delete items, objects and Cognito users of another application.
+- **The buckets of the pipeline stay closed** to every runtime role.
+- **A shared HTTP API** needs `auto_deploy` in its stage, or the routes of the others never go live. Deleting the API deletes them too.
+- **`sandbox` and `prod`** are separate accounts, and the ceiling only names its own. The ARN of a bucket has no account, so a bucket policy must not name the other account.
+
 **What only the control step protects between repositories:**
+
+- The prefix of an API that a function calls. `execute-api:Invoke` has neither a tag nor a name in the ARN, so the ceiling opens every API of the account. This matters only with more than one prefix in an account.
+- A route, integration, domain mapping or subscription that one repository added to a resource of another.
 
 - `iam:PassRole`. AWS says that tags give no reliable result there.
 - Buckets of applications and their objects. General purpose buckets do not evaluate tags unless each bucket enables it.
@@ -59,10 +79,10 @@ A pipeline that writes roles must not write its own limits. The limits therefore
 | Policy | Limits |
 |---|---|
 | `<Prefix>-delivery-ceiling` | publish, plan and apply roles of every application |
-| `<Prefix>-runtime-ceiling` | roles that an application's root module creates |
+| `<Prefix>-runtime-ceiling` | roles that an application's root module creates: use of what the prefix [shares](#shared-use), and no change of settings |
 | `<Prefix>-roles-ceiling` | roles of `<Prefix>-roles-*` stacks: logs under `/<Prefix>/`, reads of `/<Prefix>/*` parameters and invocation of `<Prefix>-*` functions |
 
-One policy serves every application because it compares names and tags with the tag `flowaxis:app` of the role that acts. A role without that tag matches nothing. `flowaxis:parameters` and `flowaxis:writable` do the same for the parameter path and the writable parameter.
+One policy serves every application because it compares names and tags with the tag `flowaxis:app` of the role that acts. A role without that tag can do nothing. `flowaxis:parameters` and `flowaxis:writable` do the same for the parameter path and the writable parameter.
 
 IAM enforces these rules, not only the workflow:
 
@@ -72,7 +92,7 @@ IAM enforces these rules, not only the workflow:
 
 **IAM does not check these.** Only the workflows and whoever reads the review do:
 
-- **Tags.** `iam:TagRole` and `iam:UntagRole` accept no boundary condition, so IAM limits them only by role name. The tag `flowaxis:app` ties a role to its application, and a wrong value there would give the role the reach of another application. `roles-propose.yml` and `roles-execute.yml` require the application of the stack name, and refuse the three tags in `<Prefix>-roles-*`.
+- **Tags.** `iam:TagRole` and `iam:UntagRole` accept no boundary condition, so IAM limits them only by role name. The tag `flowaxis:app` ties a role to its application, and a wrong value there would give the role the logs, metrics and writable values of another application. `roles-propose.yml` and `roles-execute.yml` require the application of the stack name, and refuse the three tags in `<Prefix>-roles-*`.
 - **Content.** What a trust or a policy says. The ceiling still limits what a policy can give.
 - **Names between applications.** IAM lets the execution role write the roles of any application. The workflows accept only the names of the stack's own application.
 
@@ -105,7 +125,7 @@ Service coverage of `<Prefix>-roles-ceiling` grows only by a change here and a m
 | `<Prefix>-<App>-publish` | `cloud-aws` `lambda-publish.yml@<PublishTag>`, environment `<Environment>-publish` | Create objects under `<App>/` in the artifact bucket without overwriting, and read them back. |
 | `<Prefix>-<App>-plan` | `iac-opentofu` `deploy.yml@<DeployTag>`, environment `<Environment>-plan` | Read the state, the artifact, the current function, role and log group, and the complementary infrastructure below. |
 | `<Prefix>-<App>-apply` | same workflow, environment `<Environment>` | Change that function, its log group, its runtime role, its `invoke-*` policies and the complementary infrastructure below. |
-| `<Prefix>-runtime-ceiling` (access stack) | runtime role `<Prefix>-<App>-runtime` | Own logs, own environment decryption and use of the application's own resources. With `ParameterNamespace`, also read `/<Prefix>/<ParameterNamespace>/`, including `SecureString` values, and overwrite only `WritableParameter`. |
+| `<Prefix>-runtime-ceiling` (access stack) | runtime role `<Prefix>-<App>-runtime` | Own logs, own environment decryption and use of what the prefix [shares](#shared-use). With `ParameterNamespace`, also overwrite `WritableParameter`. |
 | `<Prefix>-delivery-ceiling` (access stack) | the three roles above | Upper limit: this application's names, tags and parameters. Denies widening any identity. |
 | `<Prefix>-<App>-guard` | plan and apply | Only denies: data, public buckets, the application tag and `WritableParameter`. |
 | `<Prefix>-<App>-read` | plan and apply | Read the state, the artifact, and the functions, layers, roles and log groups of the application, and decrypt the function environment. |
@@ -146,7 +166,7 @@ Every S3 object of the root module also needs that tag. Plan and Apply read only
 
 Every role needs `permissions_boundary` set to the `RuntimeBoundaryArn` output, which is `<Prefix>-runtime-ceiling`. It also needs the tag `flowaxis:app = <App>`, and `flowaxis:parameters = <ParameterNamespace>` and `flowaxis:writable = <WritableParameter>` when it uses them: without the tag the ceiling allows nothing. Its name must not end in `-publish`, `-plan` or `-apply`. Policy names must not end in `-boundary`, `-guard`, `-read` or `-write`. Those endings belong to this stack.
 
-The runtime boundary lets a function use every own resource. The policy of its role still decides what it really gets.
+The runtime boundary lets a function use every resource that the prefix [shares](#shared-use). The policy of its role still decides what it really gets. An application with `KeepOldBoundaries=true` keeps the older limit, its own resources only, until its roles move to the new boundary.
 
 **Secrets reach the state.** Plan and Apply can read the values of the application's secrets and parameters, except `WritableParameter`. OpenTofu stores the values it manages in the state, which `deploy.yml` encrypts with the passphrase of the application repository. Whoever holds that passphrase and can read the state, or can run code in the plan or apply job, can read them. Prefer write-only arguments or values created outside the root module.
 
@@ -176,6 +196,12 @@ Always denied: the pipeline roles and policies, the OIDC provider, the `<Prefix>
 - Apply can overwrite or delete an object of an own bucket by its key, because S3 has no condition for that.
 - The functions of the application may read its data and write `WritableParameter`. Apply deploys their code, so the review of the plan protects that data too.
 - A resource deleted outside OpenTofu may give 403 instead of 404 on the next plan, because the tag no longer exists. Remove it from the state.
+
+## Update to `v8.2`
+
+Update `<Prefix>-access` by hand in each account, with `CAPABILITY_NAMED_IAM` and the same parameters. The change set must show two policies changed in place, `<Prefix>-runtime-ceiling` and `<Prefix>-pipeline-locks`, and nothing else. From then on the applications share what [Shared use](#shared-use) lists, secrets included. `iac-opentofu` `v3.2` adds the tag `flowaxis:prefix` and accepts routes, mappings and subscriptions in resources of other repositories. With `DeployTag=v3` it needs no change here.
+
+Move the applications to `iac-opentofu/...@v3.2.0` first. The fixed tag `v3` stays at the older version, which neither adds the tag nor checks calls to APIs. In an account with more than one prefix, also set `DeployTag` to `v3.2.0` in this update, so that no repository can deploy without that check.
 
 ## Migrate to `v8`
 
