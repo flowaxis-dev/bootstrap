@@ -12,7 +12,6 @@ Draft for review. Nothing here is applied by CI and nothing runs against AWS fro
 | `<Prefix>-workflow-proposer` | GitHub OIDC, workflow `bootstrap-propose.yml` at `refs/tags/<WorkflowTag>` and environment `<Prefix>-bootstrap-propose` | Same as above, plus publishing reviewed templates under `stacks/` in the template bucket. |
 | `<Prefix>-workflow-executor` | GitHub OIDC, workflow `bootstrap-execute.yml` at `refs/tags/<WorkflowTag>` and environment `<Prefix>-bootstrap-apply` | Execute and read change sets on `<Prefix>-bootstrap-*` stacks. Cannot create, update or delete stacks. |
 | `<Prefix>-cfn-exec` | CloudFormation only | Create Lambda layer versions, plain SSM parameters and log groups under the prefix. Explicit deny on `iam:*`, `sts:AssumeRole` and `organizations:*`. |
-
 | `<Prefix>-iam-proposer` | GitHub OIDC, `roles-propose.yml`, environment `<Prefix>-iam-propose` | Create change sets on `<Prefix>-app-*` and `<Prefix>-roles-*` stacks, with templates under `roles/` and only `AWS::IAM::Role` and `AWS::IAM::ManagedPolicy`. Cannot execute or import. |
 | `<Prefix>-iam-executor` | GitHub OIDC, `roles-execute.yml`, environment `<Prefix>-iam-apply` | Execute and read change sets on the same stacks. Cannot create them. |
 | `<Prefix>-iam-exec-app` | CloudFormation, for `<Prefix>-app-*` | Write the roles `<Prefix>-*-publish`, `-plan` and `-apply` with the boundary `<Prefix>-delivery-ceiling`, and the policies `<Prefix>-*-read`, `-write` and `-guard`. |
@@ -39,11 +38,15 @@ One policy serves every application because it compares names and tags with the 
 
 IAM enforces these rules, not only the workflow:
 
-- Creating a role, or changing its boundary, needs the exact ceiling. Changing any other part of a role needs a role that already has it. In `<Prefix>-app-*` a role with the boundary of `v6` may also change, so that it can move to the ceiling.
+- Creating a role, or changing its boundary, needs the exact ceiling. Changing its trust, its policies or its settings, or deleting it, needs a role that already has it. Tags are the exception, see below. In `<Prefix>-app-*` a role with the boundary of `v6` may also change, so that it can move to the ceiling.
 - Nobody in the pipeline can write a ceiling or an old boundary, remove a boundary, pass a role, or touch the roles of this stack, the OIDC provider, IAM users or names outside the prefix.
 - Each stack scope works only with its own execution role.
 
-IAM has no condition for some things. `roles-propose.yml` and the reviewer check them: the content of trusts and policies, which application a tag names, and that one application's stack does not name another's roles.
+**IAM does not check these.** Only the workflows and the reviewer do:
+
+- **Tags.** `iam:TagRole` and `iam:UntagRole` accept no boundary condition, so IAM limits them only by role name. The tag `flowaxis:app` ties a role to its application, and a wrong value there would give the role the reach of another application. `roles-propose.yml` and `roles-execute.yml` require the application of the stack name, and refuse the three tags in `<Prefix>-roles-*`.
+- **Content.** What a trust or a policy says. The ceiling still limits what a policy can give.
+- **Names between applications.** IAM lets the execution role write the roles of any application. The workflows accept only the names of the stack's own application.
 
 A role for `<Prefix>-roles-<name>` is defined in the calling repository:
 
@@ -77,6 +80,7 @@ Service coverage of `<Prefix>-roles-ceiling` grows only by a change here and a m
 | `<Prefix>-runtime-ceiling` (access stack) | runtime role `<Prefix>-<App>-runtime` | Own logs, own environment decryption and use of the application's own resources. With `ParameterNamespace`, also read `/<Prefix>/<ParameterNamespace>/`, including `SecureString` values, and overwrite only `WritableParameter`. |
 | `<Prefix>-delivery-ceiling` (access stack) | the three roles above | Upper limit: this application's names, tags and parameters. Denies widening any identity. |
 | `<Prefix>-<App>-guard` | plan and apply | Only denies: data, public buckets, the application tag and `WritableParameter`. |
+| `<Prefix>-<App>-read` | plan and apply | Read the state, the artifact, and the functions, layers, roles and log groups of the application, and decrypt the function environment. |
 | `<Prefix>-<App>-*-read` | plan and apply | Actions that read the complementary infrastructure. |
 | `<Prefix>-<App>-*-write` | apply | Actions that change it. |
 
@@ -163,7 +167,7 @@ A new tag of `iac-opentofu` or `cloud-aws` for one application changes `DeployTa
 ## Rules the templates enforce
 
 - Workflows are referenced by immutable `vN` or `vN.N.N` tags. Immutability comes from the `immutable-version-tags` rulesets, so a tag in a trust policy is as fixed as a commit.
-- Every managed resource keeps `DeletionPolicy` and `UpdateReplacePolicy` set to `Retain`.
+- In the templates of `stacks/`, every resource keeps `DeletionPolicy` and `UpdateReplacePolicy` set to `Retain`. In `access/`, only the buckets, their policies and the OIDC provider do. Roles and managed policies do not: deleting `<Prefix>-access` or `<Prefix>-app-<App>` deletes those accesses. Use termination protection on both.
 - `cloudformation:RoleArn` conditions only `CreateChangeSet`. The other proposer actions never send that key.
 - A change set must declare its resource types. Pair this template with a `bootstrap-propose.yml` that passes `--resource-types`: the tags `v2` and `v3` of `cloud-aws` do not, and `v4` still declares the KMS types, so this policy denies all three. It needs `v5` or later.
 - The access stack is outside the `<Prefix>-bootstrap-*`, `<Prefix>-app-*` and `<Prefix>-roles-*` scopes, so no pipeline can change its own trust.
@@ -171,7 +175,7 @@ A new tag of `iac-opentofu` or `cloud-aws` for one application changes `DeployTa
 
 ## Parameters
 
-`Prefix`, `GitHubOrg`, `GitHubOrgId`, `WorkflowOrg`, `WorkflowRepo`, `CallerRepo`, `CallerRepoId`, `CallerRef`, `WorkflowTag`, `ProposerPrincipalArn`, `CreateOidcProvider`. The stack creates its own private template bucket `<Prefix>-templates-<account>-<region>` (versioned, SSE-S3, public access blocked, TLS only, Retain). There are no defaults tied to any project. Confirm before launch that the account has no existing GitHub OIDC provider when you pass `false`. Create the stack with termination protection on (`aws cloudformation create-stack --enable-termination-protection`, or `update-termination-protection` afterwards); it cannot be set from the template. Every resource carries `flowaxis:*` tags. Use WorkflowOrg=GitHubOrg with your own copy of the workflows, or point WorkflowOrg at a public organization to consume its reusable workflows by immutable tag; nothing runs in that organization, the code runs in your runners and your account.
+`Prefix`, `GitHubOrg`, `GitHubOrgId`, `WorkflowOrg`, `WorkflowRepo`, `CallerRepo`, `CallerRepoId`, `CallerRef`, `WorkflowTag`, `ProposerPrincipalArn`, `CreateOidcProvider`. The stack creates its own private template bucket `<Prefix>-templates-<account>-<region>` (versioned, SSE-S3, public access blocked, TLS only, Retain). There are no defaults tied to any project. Confirm before launch that the account has no existing GitHub OIDC provider when you pass `false`. Create the stack with termination protection on (`aws cloudformation create-stack --enable-termination-protection`, or `update-termination-protection` afterwards); it cannot be set from the template. The roles, the buckets and the OIDC provider carry `flowaxis:*` tags. Managed policies and bucket policies do not. Use WorkflowOrg=GitHubOrg with your own copy of the workflows, or point WorkflowOrg at a public organization to consume its reusable workflows by immutable tag; nothing runs in that organization, the code runs in your runners and your account.
 
 ## Validate locally
 
