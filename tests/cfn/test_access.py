@@ -11,7 +11,7 @@ READS = ("DescribeChangeSet", "DescribeStacks", "GetTemplateSummary", "ListChang
 
 def load(**changes):
     values = dict(Prefix="fx", GitHubOrg="acme", WorkflowRepo="cloud-aws", WorkflowOrg="flowaxis-dev",
-                  CallerRepo="infra", GitHubOrgId="10", CallerRepoId="20", WorkflowTag="v4", CreateOidcProvider="true",
+                  CallerRepo="infra", GitHubOrgId="10", CallerRepoId="20", WorkflowTag="v4", Environment="prod", CreateOidcProvider="true",
                   ProposerPrincipalArn=f"arn:aws:iam::{ACCOUNT}:role/mcp")
     values.update(changes)
     return Template(ROOT / "cfn/access/bootstrap-access.yaml", values)
@@ -60,18 +60,27 @@ class ProposerTests(unittest.TestCase):
 
 
 class TrustTests(unittest.TestCase):
-    def claims(self, repository="acme@10/infra@20", environment="fx-bootstrap-propose", tag="v4", ref="refs/heads/main"):
+    def claims(self, repository="acme@10/infra@20", environment="prod", tag="v4", ref="refs/heads/main", workflow="bootstrap-propose"):
         return dict(aud="sts.amazonaws.com", sub=f"repo:{repository}:environment:{environment}", ref=ref,
-                    job_workflow_ref=f"flowaxis-dev/cloud-aws/.github/workflows/bootstrap-propose.yml@refs/tags/{tag}")
+                    job_workflow_ref=f"flowaxis-dev/cloud-aws/.github/workflows/{workflow}.yml@refs/tags/{tag}")
 
     def test_only_the_exact_caller_is_trusted(self):
         template = load()
         self.assertTrue(template.trusts("WorkflowProposerRole", **self.claims()))
         for changes in ({"repository": "acme/infra"}, {"repository": "acme@10/infra@21"},
-                        {"environment": "fx-bootstrap-apply"}, {"tag": "v3"}, {"ref": "refs/heads/other"}):
+                        {"environment": "sandbox"}, {"workflow": "bootstrap-execute"}, {"tag": "v3"}, {"ref": "refs/heads/other"}):
             with self.subTest(changes=changes):
                 self.assertFalse(template.trusts("WorkflowProposerRole", **self.claims(**changes)))
-        self.assertFalse(template.trusts("ExecutorRole", **self.claims(environment="fx-bootstrap-apply")))
+        self.assertFalse(template.trusts("ExecutorRole", **self.claims()))
+        self.assertTrue(template.trusts("ExecutorRole", **self.claims(workflow="bootstrap-execute")))
+
+    def test_the_environment_of_the_account_decides_the_branch(self):
+        template = load(Environment="sandbox")
+        for ref, expected in (("refs/heads/release/1.2.0", True), ("refs/heads/release/", False), ("refs/heads/main", False)):
+            self.assertEqual(template.trusts("WorkflowProposerRole", **self.claims(environment="sandbox", ref=ref)), expected, ref)
+        self.assertFalse(template.trusts("WorkflowProposerRole", **self.claims(ref="refs/heads/release/1.2.0")))
+        with self.assertRaises(ValueError):
+            load(Environment="staging")
 
     def test_ids_are_required_and_tags_are_versions(self):
         for changes in ({"GitHubOrgId": ""}, {"CallerRepoId": ""}, {"WorkflowTag": "main"}, {"WorkflowTag": "v1.2"}):
