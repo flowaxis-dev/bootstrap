@@ -9,3 +9,5 @@
 - In review — Complementary infrastructure per application. Next: run Access Analyzer and create one tagged resource of each service in a disposable account, then tag as `v6` after merge.
 - In review — Pipeline for stacks with roles and layer archives. Tagged as `v7`.
 - In review — Central publish, plan and apply roles with four locks, and two environments. Next: tag as `v8` after merge, then confirm in a real account that `token.actions.githubusercontent.com:sub` works as a policy variable, before moving any state.
+
+- Release flow in use: pull requests and tags are created by Core `flow.yml`. Next: confirm the first automatic tag of this repository.
