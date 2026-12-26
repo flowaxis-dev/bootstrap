@@ -174,21 +174,21 @@ class LayerPublisherTests(PipelineCase):
 
 
 class TrustTests(PipelineCase):
-    ROLES = {"IamProposerRole": ("fx-iam-propose", "roles-propose"), "IamExecutorRole": ("fx-iam-apply", "roles-execute"),
-             "LayerPublisherRole": ("fx-layer-publish", "layer-publish"), "WorkflowProposerRole": ("fx-bootstrap-propose", "bootstrap-propose"),
-             "ExecutorRole": ("fx-bootstrap-apply", "bootstrap-execute")}
+    # One environment for all of them. The workflow file keeps the roles apart.
+    ROLES = {"IamProposerRole": "roles-propose", "IamExecutorRole": "roles-execute", "LayerPublisherRole": "layer-publish",
+             "WorkflowProposerRole": "bootstrap-propose", "ExecutorRole": "bootstrap-execute"}
 
-    def claims(self, environment, workflow, repository="acme@10/infra@20", ref="refs/heads/main", tag="refs/tags/v6"):
+    def claims(self, workflow, environment="prod", repository="acme@10/infra@20", ref="refs/heads/main", tag="refs/tags/v6"):
         return dict(aud="sts.amazonaws.com", sub=f"repo:{repository}:environment:{environment}", ref=ref,
                     job_workflow_ref=f"flowaxis-dev/cloud-aws/.github/workflows/{workflow}.yml@{tag}")
 
     def test_each_role_accepts_one_environment_workflow_branch_and_tag(self):
         for role, own in self.ROLES.items():
             for claims in self.ROLES.values():
-                self.assertEqual(self.template.trusts(role, **self.claims(*claims)), claims == own, (role, claims))
+                self.assertEqual(self.template.trusts(role, **self.claims(claims)), claims == own, (role, claims))
             for change in ({"repository": "acme@10/infra@21"}, {"repository": "acme/infra"}, {"ref": "refs/heads/other"},
-                           {"ref": "refs/pull/1/merge"}, {"tag": "refs/tags/v5"}, {"tag": "refs/heads/main"}):
-                self.assertFalse(self.template.trusts(role, **self.claims(*own, **change)), (role, change))
+                           {"ref": "refs/pull/1/merge"}, {"environment": "sandbox"}, {"environment": "fx-iam-apply"}, {"tag": "refs/tags/v5"}, {"tag": "refs/heads/main"}):
+                self.assertFalse(self.template.trusts(role, **self.claims(own, **change)), (role, change))
 
 
 class CeilingTests(PipelineCase):

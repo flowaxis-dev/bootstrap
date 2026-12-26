@@ -7,4 +7,5 @@
 - In review — Access template `v4` and per-application delivery roles. Next: launch in a real account after authorization and confirm the first OIDC login of each role.
 - In review — Removal of customer managed KMS keys. Next: tag as `v5` after merge, together with `cloud-aws` `v5`.
 - In review — Complementary infrastructure per application. Next: run Access Analyzer and create one tagged resource of each service in a disposable account, then tag as `v6` after merge.
-- In review — Pipeline for stacks with roles and layer archives. Next: run Access Analyzer, tag as `v7` after merge, together with `cloud-aws` `v6`, and confirm the adoption of one application stack.
+- In review — Pipeline for stacks with roles and layer archives. Tagged as `v7`.
+- In review — Central publish, plan and apply roles with four locks, and two environments. Next: tag as `v8` after merge, then confirm in a real account that `token.actions.githubusercontent.com:sub` works as a policy variable, before moving any state.
