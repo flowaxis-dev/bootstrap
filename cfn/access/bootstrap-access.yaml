@@ -526,7 +526,9 @@ Resources:
 
   # Permissions boundaries for the roles of the application and roles pipelines. Those pipelines use them and cannot write them.
   # One policy serves every application: the tags of the role that acts say which resources are its own.
-  # A role without the tag matches nothing.
+  # A role without the tag can do nothing.
+  # Applications share what they use under the prefix. Roles, policies and logs stay with their
+  # owner, like writing a secret or parameter, and no action here changes the settings of a resource.
   RuntimeCeiling:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -543,10 +545,10 @@ Resources:
               - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
               - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Prefix}-${!aws:PrincipalTag/flowaxis:app}:log-stream:*'
               - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
-          - Sid: ReadOwnParameters
+          - Sid: ReadParameters
             Effect: Allow
             Action: ssm:GetParameter
-            Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${!aws:PrincipalTag/flowaxis:parameters}/*'
+            Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/*'
           - Sid: OverwriteOneParameter
             Effect: Allow
             Action: ssm:PutParameter
@@ -555,9 +557,9 @@ Resources:
               StringEquals:
                 ssm:Overwrite: 'true'
           # SecureString parameters use the account's aws/ssm key. The service and the parameter ARN, not a key ID, limit this.
-          - Sid: OwnParameterEncryption
+          - Sid: OwnParameterKeys
             Effect: Allow
-            Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
+            Action: [kms:Encrypt, kms:GenerateDataKey]
             Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
             Condition:
               StringEquals:
@@ -575,45 +577,79 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${!aws:PrincipalTag/flowaxis:app}'
                   - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
                   - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
-          # Use of the application's own resources. The policy of each role decides what it really gets.
-          - Sid: UseOwnResources
+          # Use of what the applications share under the prefix. The policy of each role decides what it really gets.
+          - Sid: UseShared
             Effect: Allow
             Action: [dynamodb:*Item, dynamodb:DescribeStream, dynamodb:DescribeTable, dynamodb:GetRecords, dynamodb:GetShardIterator,
               dynamodb:PartiQL*, dynamodb:Query, dynamodb:Scan, events:PutEvents, lambda:InvokeFunction, s3:AbortMultipartUpload, s3:DeleteObject,
               s3:GetObject, s3:GetObjectVersion, s3:ListBucket, s3:PutObject, secretsmanager:DescribeSecret, secretsmanager:GetSecretValue,
-              secretsmanager:PutSecretValue, sns:Publish, sqs:ChangeMessageVisibility, sqs:DeleteMessage, sqs:GetQueue*, sqs:ReceiveMessage,
-              sqs:SendMessage, states:DescribeExecution, states:StartExecution, states:StartSyncExecution, states:StopExecution]
+              sns:Publish, sqs:*Message, sqs:ChangeMessageVisibility, sqs:GetQueue*, states:DescribeExecution,
+              states:StartExecution, states:StartSyncExecution, states:StopExecution]
             Resource:
-              - !Sub 'arn:*:dynamodb:*:${AWS::AccountId}:table/${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
-              - !Sub 'arn:*:dynamodb:*:${AWS::AccountId}:table/${Prefix}-${!aws:PrincipalTag/flowaxis:app}/*'
-              - !Sub 'arn:*:dynamodb:*:${AWS::AccountId}:table/${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
-              - !Sub 'arn:*:events:*:${AWS::AccountId}:event-bus/${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
-              - !Sub 'arn:*:events:*:${AWS::AccountId}:event-bus/${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
-              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${!aws:PrincipalTag/flowaxis:app}'
-              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${!aws:PrincipalTag/flowaxis:app}:*'
-              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
-              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}:*'
-              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
-              - !Sub 'arn:*:s3:::${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
-              - !Sub 'arn:*:s3:::${Prefix}-${!aws:PrincipalTag/flowaxis:app}/*'
-              - !Sub 'arn:*:s3:::${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
-              - !Sub 'arn:*:secretsmanager:*:${AWS::AccountId}:secret:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
-              - !Sub 'arn:*:secretsmanager:*:${AWS::AccountId}:secret:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
-              - !Sub 'arn:*:sns:*:${AWS::AccountId}:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
-              - !Sub 'arn:*:sns:*:${AWS::AccountId}:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
-              - !Sub 'arn:*:sqs:*:${AWS::AccountId}:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
-              - !Sub 'arn:*:sqs:*:${AWS::AccountId}:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
-              - !Sub 'arn:*:states:*:${AWS::AccountId}:stateMachine:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
-              - !Sub 'arn:*:states:*:${AWS::AccountId}:stateMachine:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
-              - !Sub 'arn:*:states:*:${AWS::AccountId}:execution:${Prefix}-${!aws:PrincipalTag/flowaxis:app}:*'
-              - !Sub 'arn:*:states:*:${AWS::AccountId}:execution:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
-          - Sid: UseOwnTagged
+              - !Sub 'arn:*:dynamodb:*:${AWS::AccountId}:table/${Prefix}-*'
+              - !Sub 'arn:*:events:*:${AWS::AccountId}:event-bus/${Prefix}-*'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${Prefix}-*'
+              - !Sub 'arn:*:s3:::${Prefix}-*'
+              - !Sub 'arn:*:secretsmanager:*:${AWS::AccountId}:secret:${Prefix}-*'
+              - !Sub 'arn:*:sns:*:${AWS::AccountId}:${Prefix}-*'
+              - !Sub 'arn:*:sqs:*:${AWS::AccountId}:${Prefix}-*'
+              - !Sub 'arn:*:states:*:${AWS::AccountId}:*:${Prefix}-*'
+          # What has no prefix in its ARN: generated IDs, and functions with another name.
+          - Sid: UseTagged
+            Effect: Allow
+            Action: [cloudfront:CreateInvalidation, cognito-idp:Admin*, cognito-idp:DescribeUserPool*, cognito-idp:ListUsers*, lambda:InvokeFunction]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:ResourceTag/flowaxis:prefix': !Ref Prefix
+          # Applications of lambda-app.yaml, and resources that did not get the tag flowaxis:prefix yet.
+          - Sid: OwnTagged
             Effect: Allow
             Action: [cloudfront:CreateInvalidation, cognito-idp:Admin*, cognito-idp:DescribeUserPool*, cognito-idp:ListUsers*]
             Resource: '*'
             Condition:
               StringEquals:
                 'aws:ResourceTag/flowaxis:app': '${aws:PrincipalTag/flowaxis:app}'
+          - Sid: OwnFunction
+            Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource:
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:lambda:*:${AWS::AccountId}:function:${!aws:PrincipalTag/flowaxis:app}:*'
+          - Sid: OwnSecretValue
+            Effect: Allow
+            Action: secretsmanager:PutSecretValue
+            Resource:
+              - !Sub 'arn:*:secretsmanager:*:${AWS::AccountId}:secret:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
+              - !Sub 'arn:*:secretsmanager:*:${AWS::AccountId}:secret:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
+          # An invocation has neither the prefix nor a tag, so only the control step of iac-opentofu checks whose API it is.
+          - Sid: CallApis
+            Effect: Allow
+            Action: execute-api:Invoke
+            Resource: !Sub 'arn:*:execute-api:*:${AWS::AccountId}:*'
+          # ListStreams accepts no resource and returns only ARNs. Reading the records needs UseShared.
+          - Sid: FindStreams
+            Effect: Allow
+            Action: dynamodb:ListStreams
+            Resource: '*'
+          - Sid: ParameterKeys
+            Effect: Allow
+            Action: kms:Decrypt
+            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+              StringLike:
+                kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/*'
+          - Sid: SecretKeys
+            Effect: Allow
+            Action: kms:Decrypt
+            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub 'secretsmanager.${AWS::Region}.amazonaws.com'
+              StringLike:
+                kms:EncryptionContext:SecretARN: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-*'
           - Sid: OwnMetrics
             Effect: Allow
             Action: cloudwatch:PutMetricData
@@ -624,9 +660,9 @@ Resources:
                   - !Sub '${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
                   - !Sub '${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
                   - !Sub '${Prefix}-${!aws:PrincipalTag/flowaxis:app}/*'
-          - Sid: OwnSecretEncryption
+          - Sid: OwnSecretKeys
             Effect: Allow
-            Action: [kms:Decrypt, kms:GenerateDataKey]
+            Action: kms:GenerateDataKey
             Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
             Condition:
               StringEquals:
@@ -635,18 +671,21 @@ Resources:
                 kms:EncryptionContext:SecretARN:
                   - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
                   - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
-          # A role made by the central Apply role carries flowaxis:repo and never uses what is tagged by another repository.
-          # Roles from before that have no such tag and keep working until the next apply adds it.
-          - Sid: NeverAnotherRepository
+          - Sid: NothingWithoutTag
             Effect: Deny
             Action: '*'
             Resource: '*'
             Condition:
               'Null':
-                'aws:PrincipalTag/flowaxis:repo': 'false'
-                'aws:ResourceTag/flowaxis:repo': 'false'
-              StringNotEquals:
-                'aws:ResourceTag/flowaxis:repo': '${aws:PrincipalTag/flowaxis:repo}'
+                'aws:PrincipalTag/flowaxis:app': 'true'
+          # The buckets of the pipeline carry the prefix too.
+          - Sid: NeverThePipelineBuckets
+            Effect: Deny
+            Action: s3:*
+            Resource:
+              - !Sub 'arn:*:s3:::${Prefix}-templates-${AWS::AccountId}-*'
+              - !Sub 'arn:*:s3:::${Prefix}-tofu-state-${AWS::AccountId}-*'
+              - !Sub 'arn:*:s3:::${Prefix}-artifacts-${AWS::AccountId}-*'
 
   # Upper limit for the publish, plan and apply roles of every application.
   DeliveryCeiling:
@@ -1685,10 +1724,17 @@ Resources:
             Action: s3:*
             Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-templates-${AWS::AccountId}-${AWS::Region}/*'
           # Fourth lock: whatever carries the tag of another repository, for reading too, wherever AWS evaluates resource tags.
+          # Out of it are the settings that a consumer has to look up, and what it may add to a shared topic, HTTP API or domain.
+          # There the control step of iac-opentofu keeps one repository away from what another one added.
           - Sid: NeverAnotherRepository
             Effect: Deny
-            Action: '*'
-            Resource: '*'
+            NotAction: [apigateway:GET, cognito-idp:DescribeUserPool, cognito-idp:ListTagsForResource, dynamodb:Describe*,
+              dynamodb:ListTagsOfResource, events:DescribeEventBus, events:ListTagsForResource, sns:*SubscriptionAttributes,
+              sns:GetTopicAttributes, sns:ListTagsForResource, sns:Subscribe, sns:Unsubscribe, sqs:GetQueue*, sqs:ListQueueTags]
+            NotResource:
+              - !Sub 'arn:*:apigateway:${AWS::Region}::/apis/*/integrations*'
+              - !Sub 'arn:*:apigateway:${AWS::Region}::/apis/*/routes*'
+              - !Sub 'arn:*:apigateway:${AWS::Region}::/domainnames/*/apimappings*'
             Condition:
               'Null':
                 'aws:ResourceTag/flowaxis:repo': 'false'

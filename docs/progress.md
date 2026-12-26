@@ -29,3 +29,7 @@ The account test of the custom subject was skipped by decision of the owner. The
 ## 2026-12-26 · Release flow
 
 `release-flow.yml` calls the flow of Core `v2.1.0`: it opens the pull requests from a change to `release/X.Y.Z` and from there to `main`, and the merge into `main` creates the tag. People only merge. From here on each version has its own release branch, instead of the fixed `release/0.1.0`. No library code changed.
+
+## 2026-12-26 · Shared use
+
+By decision of the owner, applications of the same prefix and account share everything they use, secrets and data included, and only roles and policies stay per application. The runtime ceiling now compares with the prefix instead of the application, gains `execute-api:Invoke` and `dynamodb:ListStreams`, and denies the buckets of the pipeline. It stays under 6144 characters with the longest names, with 47 to spare, so the next addition has to shorten something. The fourth lock of Plan and Apply lets a repository look up settings and add routes, integrations, domain mappings and subscriptions to resources of another. The condition keys were compared with the AWS service reference: `execute-api:Invoke` accepts no tag and `ListStreams` accepts no resource. `tests/cfn` covers the shared actions, another prefix, another account, changes to resources of others and the pipeline buckets. `tests/cfn/run.sh` passes locally with 102 tests. Not validated with Access Analyzer or an account.

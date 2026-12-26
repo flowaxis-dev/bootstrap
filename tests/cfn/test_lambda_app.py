@@ -156,29 +156,33 @@ class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.statements = load_access().managed(BOUNDARY)
 
-    def test_parameter_access_needs_the_tags(self):
+    def test_parameters_are_read_by_all_and_written_by_the_owner(self):
         counter = self.PARAMETER.replace("Token", "Counter")
         plain, reader = runtime_tags(app="api"), runtime_tags(app="api", parameters="api")
         writer = runtime_tags(app="api", parameters="api", writable="Counter")
         overwrite = {"ssm:Overwrite": "true"}
-        self.assertFalse(decide(self.statements, "ssm:GetParameter", self.PARAMETER, plain))
-        self.assertTrue(decide(self.statements, "ssm:GetParameter", self.PARAMETER, reader))
-        self.assertFalse(decide(self.statements, "ssm:GetParameter", self.PARAMETER.replace("/api/", "/other/"), reader))
+        for parameter in (self.PARAMETER, self.PARAMETER.replace("/api/", "/other/")):
+            self.assertTrue(decide(self.statements, "ssm:GetParameter", parameter, plain))
+            self.assertFalse(decide(self.statements, "ssm:GetParameter", parameter, {}))
+        self.assertFalse(decide(self.statements, "ssm:GetParameter", self.PARAMETER.replace("/fx/", "/zz/"), reader))
         self.assertFalse(decide(self.statements, "ssm:PutParameter", counter, {**reader, **overwrite}))
         self.assertTrue(decide(self.statements, "ssm:PutParameter", counter, {**writer, **overwrite}))
         self.assertFalse(decide(self.statements, "ssm:PutParameter", counter, writer))
+        self.assertFalse(decide(self.statements, "ssm:PutParameter", counter.replace("/api/", "/other/"), {**writer, **overwrite}))
         self.assertFalse(decide(self.statements, "ssm:PutParameter", self.PARAMETER, {**writer, **overwrite}))
         with self.assertRaises(ValueError):
             load(WritableParameter="Counter")
 
     def test_a_role_without_the_application_tag_can_do_nothing(self):
-        for action, resource in (("logs:PutLogEvents", f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/aws/lambda/api:log-stream:x"),
-                                 ("dynamodb:GetItem", f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/fx-api")):
+        for action, resource, shared in (
+                ("logs:PutLogEvents", f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/aws/lambda/api:log-stream:x", False),
+                ("dynamodb:GetItem", f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/fx-api", True),
+                ("execute-api:Invoke", f"arn:aws:execute-api:{REGION}:{ACCOUNT}:abc/live/GET/x", True), ("dynamodb:ListStreams", "*", True)):
             self.assertTrue(decide(self.statements, action, resource, runtime_tags(app="api")))
-            self.assertFalse(decide(self.statements, action, resource, runtime_tags(app="other")))
+            self.assertEqual(decide(self.statements, action, resource, runtime_tags(app="other")), shared)
             self.assertFalse(decide(self.statements, action, resource, {}))
 
-    def test_default_keys_work_only_for_the_own_function_and_parameters(self):
+    def test_default_keys_work_only_for_the_own_function_and_through_the_service(self):
         ssm = {"kms:ViaService": f"ssm.{REGION}.amazonaws.com", "kms:EncryptionContext:PARAMETER_ARN": self.PARAMETER}
         environment = {"kms:EncryptionContext:aws:lambda:FunctionArn": FUNCTION}
         plain, full = runtime_tags(app="api"), runtime_tags(app="api", parameters="api")
@@ -188,10 +192,12 @@ class RuntimeTests(unittest.TestCase):
         for action in ("kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"):
             with self.subTest(action=action):
                 self.assertTrue(decide(self.statements, action, KEY, {**full, **ssm}))
-                self.assertFalse(decide(self.statements, action, KEY, {**plain, **ssm}))
+                self.assertEqual(decide(self.statements, action, KEY, {**plain, **ssm}), action == "kms:Decrypt")
                 self.assertFalse(decide(self.statements, action, KEY, {**full, **ssm, "kms:ViaService": f"s3.{REGION}.amazonaws.com"}))
-                self.assertFalse(decide(self.statements, action, KEY, {
-                    **full, **ssm, "kms:EncryptionContext:PARAMETER_ARN": self.PARAMETER.replace("/api/", "/other/")}))
+                other = {**full, **ssm, "kms:EncryptionContext:PARAMETER_ARN": self.PARAMETER.replace("/api/", "/other/")}
+                self.assertEqual(decide(self.statements, action, KEY, other), action == "kms:Decrypt")
+                other["kms:EncryptionContext:PARAMETER_ARN"] = self.PARAMETER.replace("/fx/", "/zz/")
+                self.assertFalse(decide(self.statements, action, KEY, other))
 
     def test_delivery_roles_encrypt_the_environment_only_through_lambda(self):
         template = load()
