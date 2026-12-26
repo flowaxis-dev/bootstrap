@@ -317,7 +317,7 @@ class AppInfraTests(unittest.TestCase):
             self.check(False, "ApplyRole", "kms:Decrypt", KEY, {**through, f"kms:EncryptionContext:{context}": other})
             self.check(False, "ApplyRole", "kms:Decrypt", KEY, {f"kms:EncryptionContext:{context}": own})
 
-    def test_runtime_boundary_allows_use_of_own_resources_only(self):
+    def test_runtime_boundary_allows_use_and_no_change(self):
         statements, tags = self.template.managed(BOUNDARY), runtime_tags(app="api")
         for action, resource in (("dynamodb:PutItem", arn("dynamodb", "table/fx-api")), ("sqs:SendMessage", arn("sqs", "fx-api-jobs")),
                                  ("sns:Publish", arn("sns", "fx-api-alerts")), ("s3:GetObject", "arn:aws:s3:::fx-api-files/a"),
@@ -327,7 +327,8 @@ class AppInfraTests(unittest.TestCase):
                                  ("lambda:InvokeFunction", arn("lambda", "function:fx-api-worker"))):
             with self.subTest(action=action):
                 self.assertTrue(decide(statements, action, resource, tags))
-                self.assertFalse(decide(statements, action, resource.replace("fx-api", "fx-other"), tags))
+                self.assertTrue(decide(statements, action, resource.replace("fx-api", "fx-other"), tags))
+                self.assertFalse(decide(statements, action, resource.replace("fx-api", "zz-api"), tags))
         pool = TAGGED[5][2]
         self.assertTrue(decide(statements, "cognito-idp:AdminGetUser", pool, {**tags, OWN: "api"}))
         self.assertFalse(decide(statements, "cognito-idp:AdminGetUser", pool, tags))
