@@ -207,6 +207,17 @@ class OwnerLockTests(CentralCase):
         for action, resource in self.CHANGES:
             self.check(False, "PlanRole", action, resource, **{TAG: ME})
 
+    def test_only_listed_services_may_invoke(self):
+        # The authorization reference gives AddPermission only these keys: a tag, lambda:Principal and lambda:FunctionUrlAuthType.
+        # The policy must not ask for lambda:EventSourceToken, which AWS sends with InvokeFunction only.
+        for principal in ("alexa-connectedhome.amazon.com", "apigateway.amazonaws.com", "events.amazonaws.com"):
+            context = {"lambda:Principal": principal}
+            self.check(True, "ApplyRole", "lambda:AddPermission", FUNCTION, **{TAG: ME}, **context)
+            self.check(False, "ApplyRole", "lambda:AddPermission", FUNCTION, **{TAG: OTHER}, **context)
+            self.check(False, "PlanRole", "lambda:AddPermission", FUNCTION, **{TAG: ME}, **context)
+        for principal in ("*", "444455556666", "ec2.amazonaws.com", "alexa-connectedhome.amazonaws.com"):
+            self.check(False, "ApplyRole", "lambda:AddPermission", FUNCTION, **{TAG: ME, "lambda:Principal": principal})
+
     def test_nobody_signs_with_another_owner(self):
         create = ("lambda:CreateFunction", FUNCTION)
         self.check(True, "ApplyRole", *create, **{NEW: ME})

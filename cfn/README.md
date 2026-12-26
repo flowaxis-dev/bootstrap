@@ -46,6 +46,7 @@ Each repository must ask GitHub for the subject `repository_id:<ID>`, because it
 - Buckets of applications and their objects. General purpose buckets do not evaluate tags unless each bucket enables it.
 - A resource without `flowaxis:repo`, such as one made by hand or not yet applied with the tag, and every service that does not evaluate tags in an action. An untagged parameter or secret under the prefix is shared: every repository can read it. Tag what belongs to one repository only.
 - The tag `flowaxis:app` of a runtime role, which decides what the function reaches.
+- The skill ID in a permission for Alexa Smart Home (`alexa-connectedhome.amazon.com`). Apply may add that permission, and AWS does not give `lambda:AddPermission` a condition key for the token. The step refuses a permission without `event_source_token`, because any skill could then call the function.
 
 The HCL of a repository runs in the same job as its credentials. The step refuses provisioners and unknown providers, but it cannot judge every expression. These four locks are the limit for code that means harm. Whoever may push to `release/**` or `main` of any repository of the organization is trusted up to that limit.
 
