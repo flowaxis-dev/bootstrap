@@ -9,20 +9,47 @@ Draft for review. Nothing here is applied by CI and nothing runs against AWS fro
 | Role | Who assumes it | What it can do |
 |---|---|---|
 | `<Prefix>-mcp-proposer` | the principal passed as `ProposerPrincipalArn` | Create change sets only, on stacks named `<Prefix>-bootstrap-*`, with a reviewed template URL, an allowlist of resource types and the exec role. Cannot execute, create, update or delete stacks. |
-| `<Prefix>-workflow-proposer` | GitHub OIDC, workflow `bootstrap-propose.yml` at `refs/tags/<WorkflowTag>` and environment `<Prefix>-bootstrap-propose` | Same as above, plus publishing reviewed templates under `stacks/` in the template bucket. |
-| `<Prefix>-workflow-executor` | GitHub OIDC, workflow `bootstrap-execute.yml` at `refs/tags/<WorkflowTag>` and environment `<Prefix>-bootstrap-apply` | Execute and read change sets on `<Prefix>-bootstrap-*` stacks. Cannot create, update or delete stacks. |
+| `<Prefix>-workflow-proposer` | GitHub OIDC, workflow `bootstrap-propose.yml` at `refs/tags/<WorkflowTag>` and environment `<Environment>` | Same as above, plus publishing reviewed templates under `stacks/` in the template bucket. |
+| `<Prefix>-workflow-executor` | GitHub OIDC, workflow `bootstrap-execute.yml` at `refs/tags/<WorkflowTag>` and environment `<Environment>` | Execute and read change sets on `<Prefix>-bootstrap-*` stacks. Cannot create, update or delete stacks. |
 | `<Prefix>-cfn-exec` | CloudFormation only | Create Lambda layer versions, plain SSM parameters and log groups under the prefix. Explicit deny on `iam:*`, `sts:AssumeRole` and `organizations:*`. |
-| `<Prefix>-iam-proposer` | GitHub OIDC, `roles-propose.yml`, environment `<Prefix>-iam-propose` | Create change sets on `<Prefix>-app-*` and `<Prefix>-roles-*` stacks, with templates under `roles/` and only `AWS::IAM::Role` and `AWS::IAM::ManagedPolicy`. Cannot execute or import. |
-| `<Prefix>-iam-executor` | GitHub OIDC, `roles-execute.yml`, environment `<Prefix>-iam-apply` | Execute and read change sets on the same stacks. Cannot create them. |
+| `<Prefix>-iam-proposer` | GitHub OIDC, `roles-propose.yml`, environment `<Environment>` | Create change sets on `<Prefix>-app-*` and `<Prefix>-roles-*` stacks, with templates under `roles/` and only `AWS::IAM::Role` and `AWS::IAM::ManagedPolicy`. Cannot execute or import. |
+| `<Prefix>-iam-executor` | GitHub OIDC, `roles-execute.yml`, environment `<Environment>` | Execute and read change sets on the same stacks. Cannot create them. |
 | `<Prefix>-iam-exec-app` | CloudFormation, for `<Prefix>-app-*` | Write the roles `<Prefix>-*-publish`, `-plan` and `-apply` with the boundary `<Prefix>-delivery-ceiling`, and the policies `<Prefix>-*-read`, `-write` and `-guard`. |
 | `<Prefix>-iam-exec-roles` | CloudFormation, for `<Prefix>-roles-*` | Write the roles and policies `<Prefix>-roles-*`, the roles with the boundary `<Prefix>-roles-ceiling`. |
-| `<Prefix>-layer-publisher` | GitHub OIDC, `layer-publish.yml`, environment `<Prefix>-layer-publish` | Create objects under `layers/` in the template bucket without overwriting. Cannot read anything. |
+| `<Prefix>-layer-publisher` | GitHub OIDC, `layer-publish.yml`, environment `<Environment>` | Create objects under `layers/` in the template bucket without overwriting. Cannot read anything. |
+| `<Prefix>-publish` | GitHub OIDC, any repository of `GitHubOrg`, `cloud-aws` `lambda-publish.yml` | Create ZIPs under the ID of the running repository, without overwriting. |
+| `<Prefix>-plan` | GitHub OIDC, any repository of `GitHubOrg`, `iac-opentofu` `plan.yml` | Read the own state, the registries and the infrastructure. Changes nothing. |
+| `<Prefix>-apply` | GitHub OIDC, any repository of `GitHubOrg`, `iac-opentofu` `deploy.yml` | Change the infrastructure and write the own state and registry. |
 
-All GitHub roles accept only runs from `CallerRef` (default `refs/heads/main`) and the immutable subject format `repo:<org>@<org id>/<repo>@<repo id>:environment:<name>`, which GitHub uses for repositories created after 2026-07-15. An older repository has to opt in to that format first.
+`Environment` is `sandbox` or `prod`, one per account. Every GitHub role accepts only that GitHub environment, with runs from `main` for `prod` and from `release/**` for `sandbox`. The workflow file separates the roles. The last three roles are described in [Central roles](#central-roles). The others also need one calling repository, in the immutable subject format `repo:<org>@<org id>/<repo>@<repo id>:environment:<name>`, which GitHub uses for repositories created after 2026-07-15. An older repository has to opt in to that format first.
 
 The stack also creates two private, versioned buckets: `<Prefix>-tofu-state-<account>-<region>` and `<Prefix>-artifacts-<account>-<region>`.
 
 Change sets on `<Prefix>-bootstrap-*` are created without capabilities, so CloudFormation also refuses any template there that would create IAM resources. `<Prefix>-cfn-exec` still has no IAM permission.
+
+## Central roles
+
+> **Not tested in AWS.** The separation by `repository_id:<ID>` is documented by AWS and was only modelled offline here. Do not migrate any state to the new key before confirming, in a real account, that a repository reaches its own key and is refused on the key of another.
+
+Every repository of `GitHubOrg` uses the same three roles, so a new repository needs no stack. The control step in `iac-opentofu` decides what a repository may change. IAM has four locks for what must hold even without that step:
+
+1. **State, registry and artifacts.** The keys start with `repository_id:<ID>`. The identity policies and the bucket policies compare them with the subject of the token, so a repository reaches only its own. The registries `repository_id:<ID>.resources.json` have only names, and every repository may read them.
+2. **Runtime roles.** A role needs the boundary `<Prefix>-runtime-ceiling` and the tag `flowaxis:repo` of its creator. Nobody removes either one.
+3. **The pipeline itself.** Its roles, policies, buckets and OIDC provider do not change from a pipeline.
+4. **Tags.** What carries `flowaxis:repo` of another repository can be neither read nor changed, and nobody can sign with the ID of another. `iac-opentofu` puts the tag on every resource.
+
+Each repository must ask GitHub for the subject `repository_id:<ID>`, because it is the only claim that AWS keeps in the session. A token in the default format is refused. The setup is in `docs/pipeline-v2.md` of `flowaxis-dev/core`.
+
+**What only the control step protects between repositories:**
+
+- `iam:PassRole`. AWS says that tags give no reliable result there.
+- Buckets of applications and their objects. General purpose buckets do not evaluate tags unless each bucket enables it.
+- A resource without `flowaxis:repo`, such as one made by hand or not yet applied with the tag, and every service that does not evaluate tags in an action. An untagged parameter or secret under the prefix is shared: every repository can read it. Tag what belongs to one repository only.
+- The tag `flowaxis:app` of a runtime role, which decides what the function reaches.
+
+The HCL of a repository runs in the same job as its credentials. The step refuses provisioners and unknown providers, but it cannot judge every expression. These four locks are the limit for code that means harm. Whoever may push to `release/**` or `main` of any repository of the organization is trusted up to that limit.
+
+`lambda-app.yaml` is the older model, with three roles per application. It keeps working, so that each repository can move alone, and it is not needed for new ones.
 
 ## Stacks with roles
 
@@ -42,7 +69,7 @@ IAM enforces these rules, not only the workflow:
 - Nobody in the pipeline can write a ceiling or an old boundary, remove a boundary, pass a role, or touch the roles of this stack, the OIDC provider, IAM users or names outside the prefix.
 - Each stack scope works only with its own execution role.
 
-**IAM does not check these.** Only the workflows and the reviewer do:
+**IAM does not check these.** Only the workflows and whoever reads the review do:
 
 - **Tags.** `iam:TagRole` and `iam:UntagRole` accept no boundary condition, so IAM limits them only by role name. The tag `flowaxis:app` ties a role to its application, and a wrong value there would give the role the reach of another application. `roles-propose.yml` and `roles-execute.yml` require the application of the stack name, and refuse the three tags in `<Prefix>-roles-*`.
 - **Content.** What a trust or a policy says. The ceiling still limits what a policy can give.
@@ -149,6 +176,21 @@ Always denied: the pipeline roles and policies, the OIDC provider, the `<Prefix>
 - The functions of the application may read its data and write `WritableParameter`. Apply deploys their code, so the review of the plan protects that data too.
 - A resource deleted outside OpenTofu may give 403 instead of 404 on the next plan, because the tag no longer exists. Remove it from the state.
 
+## Migrate to `v8`
+
+> **Not tested in AWS.** The separation by `repository_id:<ID>` is documented by AWS and was only modelled offline here. Do not migrate any state to the new key before confirming, in a real account, that a repository reaches its own key and is refused on the key of another.
+
+`v8` needs `cloud-aws` `v7`, `iac-opentofu` `v3` and a `pipeline.yaml` with `schema: v2`. If the update to `v7` was not done, go straight to `v8` after step 1 of [Migrate to v7](#migrate-to-v7).
+
+1. **Update `<Prefix>-access` by hand**, with `CAPABILITY_NAMED_IAM`. Set `Environment` to `sandbox` or `prod`, `WorkflowTag` to `v7` and `DeployTag` to `v3`. `CallerRef` no longer exists. Keep every other value, above all `CreateOidcProvider`. From `v7`, the change set must show three new roles, seven new policies and changes in place, with no removal and no replacement. Use the console or `--s3-bucket`, because the template exceeds the limit of `--template-body`.
+2. **In the infrastructure repository**, create the environments `sandbox` and `prod`, and call `cloud-aws` at `v7` with `environment`. The trust no longer accepts older tags. This repository keeps the default subject of GitHub.
+3. **In each application repository**, create the two environments and ask for the custom subject, as in `docs/pipeline-v2.md` of `flowaxis-dev/core`. From that moment its old roles refuse it, so do the next steps right after.
+4. **Copy the state once**, as an administrator, from `<app>/tofu.tfstate` to `repository_id:<ID>.json` in the same bucket. Keep the old object. Do not run the old and the new pipeline on the same application after this.
+5. **Run `terraform-plan`.** It must show only the tag `flowaxis:repo` and, for a role, the boundary `<Prefix>-runtime-ceiling`. Anything else means that the state is not the right one: stop there. Then run `lambda-deploy`.
+6. **Delete `<Prefix>-app-<App>`** when nothing uses it. If a runtime role still has the boundary of that stack, step 5 is not finished.
+
+An `App` of the older model cannot be called `pipeline`: its policies would have the names of the new ones.
+
 ## Migrate to `v7`
 
 Do these steps in order. `v7` needs `cloud-aws` `v6`; `iac-opentofu` stays on `v2`.
@@ -175,7 +217,7 @@ A new tag of `iac-opentofu` or `cloud-aws` for one application changes `DeployTa
 
 ## Parameters
 
-`Prefix`, `GitHubOrg`, `GitHubOrgId`, `WorkflowOrg`, `WorkflowRepo`, `CallerRepo`, `CallerRepoId`, `CallerRef`, `WorkflowTag`, `ProposerPrincipalArn`, `CreateOidcProvider`. The stack creates its own private template bucket `<Prefix>-templates-<account>-<region>` (versioned, SSE-S3, public access blocked, TLS only, Retain). There are no defaults tied to any project. Confirm before launch that the account has no existing GitHub OIDC provider when you pass `false`. Create the stack with termination protection on (`aws cloudformation create-stack --enable-termination-protection`, or `update-termination-protection` afterwards); it cannot be set from the template. The roles, the buckets and the OIDC provider carry `flowaxis:*` tags. Managed policies and bucket policies do not. Use WorkflowOrg=GitHubOrg with your own copy of the workflows, or point WorkflowOrg at a public organization to consume its reusable workflows by immutable tag; nothing runs in that organization, the code runs in your runners and your account.
+`Prefix`, `GitHubOrg`, `GitHubOrgId`, `WorkflowOrg`, `WorkflowRepo`, `CallerRepo`, `CallerRepoId`, `Environment`, `WorkflowTag`, `DeployTag`, `ProposerPrincipalArn`, `CreateOidcProvider`. The stack creates its own private template bucket `<Prefix>-templates-<account>-<region>` (versioned, SSE-S3, public access blocked, TLS only, Retain). There are no defaults tied to any project. Confirm before launch that the account has no existing GitHub OIDC provider when you pass `false`. Create the stack with termination protection on (`aws cloudformation create-stack --enable-termination-protection`, or `update-termination-protection` afterwards); it cannot be set from the template. The roles, the buckets and the OIDC provider carry `flowaxis:*` tags. Managed policies and bucket policies do not. Use WorkflowOrg=GitHubOrg with your own copy of the workflows, or point WorkflowOrg at a public organization to consume its reusable workflows by immutable tag; nothing runs in that organization, the code runs in your runners and your account.
 
 ## Validate locally
 
@@ -186,7 +228,7 @@ bash tests/cfn/run.sh
 
 `tests/cfn/test_*.py` resolve the templates and evaluate requests against their policies, boundaries and trusts. They model the documented condition keys. They are not IAM and do not replace Access Analyzer.
 
-The negative fixtures in `tests/cfn/negative/` must fail the stack rules: one contains an IAM role, one a KMS key and one omits `Retain`.
+The negative fixtures in `tests/cfn/negative/` must fail the stack rules: one contains an IAM role, one a KMS key and one omits `Retain`. Those in `tests/cfn/negative-access/` must fail the access rules: a trust without a branch or without the owner, a delivery role without a boundary and a central role without the locks.
 
 ## Limits
 

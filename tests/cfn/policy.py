@@ -148,6 +148,14 @@ class Template:
     def principal_tags(self, role):
         return {f"aws:PrincipalTag/{tag['Key']}": tag["Value"] for tag in self.resources[role]["Properties"].get("Tags", [])}
 
+    def bucket_denies(self, bucket, role, action, resource, **context):
+        """Whether the policy of a bucket refuses a request of a role that the identity policy may allow."""
+        context = {"aws:SecureTransport": "true", "aws:PrincipalArn": self.arn(role),
+                   **{k.replace("__", ":"): v for k, v in context.items()}}
+        policy, = [r["Properties"]["PolicyDocument"]["Statement"] for r in self.resources.values()
+                   if r["Type"] == "AWS::S3::BucketPolicy" and r["Properties"]["Bucket"] == bucket]
+        return any(decide([{**s, "Effect": "Allow"}], action, resource, context) for s in policy if s["Effect"] == "Deny")
+
     def trusts(self, role, **claims):
         document = self.resources[role]["Properties"]["AssumeRolePolicyDocument"]
         context = {f"token.actions.githubusercontent.com:{k}": v for k, v in claims.items()}

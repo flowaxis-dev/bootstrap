@@ -31,7 +31,7 @@ V6 = {
 
 def load_access(region=REGION, **changes):
     values = dict(Prefix="fx", GitHubOrg="acme", WorkflowRepo="cloud-aws", WorkflowOrg="flowaxis-dev", CallerRepo="infra",
-                  GitHubOrgId="10", CallerRepoId="20", WorkflowTag="v6", CreateOidcProvider="true",
+                  GitHubOrgId="10", CallerRepoId="20", WorkflowTag="v6", Environment="prod", CreateOidcProvider="true",
                   ProposerPrincipalArn=f"arn:aws:iam::{ACCOUNT}:role/mcp")
     values.update(changes)
     return Template(ROOT / "cfn/access/bootstrap-access.yaml", values, region)

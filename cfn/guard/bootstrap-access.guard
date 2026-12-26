@@ -25,20 +25,35 @@ rule template_bucket_private_versioned {
   }
 }
 
-# A role whose name ends in -publish, -plan or -apply needs a permissions boundary.
+# A role of one application, whose name ends in -publish, -plan or -apply, needs a permissions boundary.
+# The three central roles are written by hand in the access stack and have the locks below instead.
 rule delivery_roles_have_a_boundary {
-  Resources.*[ Type == "AWS::IAM::Role" Properties.RoleName."Fn::Sub" == /-(publish|plan|apply)$/ ] {
+  Resources.*[ Type == "AWS::IAM::Role" Properties.RoleName."Fn::Sub" == /-(publish|plan|apply)$/
+               Properties.RoleName."Fn::Sub" != /^\$\{Prefix\}-(publish|plan|apply)$/ ] {
     Properties.PermissionsBoundary exists
   }
 }
 
-# Every GitHub role is tied to one audience, subject, branch and workflow tag.
+rule central_roles_have_the_locks {
+  Resources.*[ Type == "AWS::IAM::Role" Properties.RoleName."Fn::Sub" == /^\$\{Prefix\}-(plan|apply)$/ ] {
+    some Properties.ManagedPolicyArns[*].Ref == "PipelineLocksPolicy"
+  }
+}
+
+# Every GitHub role is tied to one audience, workflow tag, branch pattern and environment. The subject is either one exact
+# repository and environment, or repository_id:* together with the owner and the environment.
 rule github_trust_is_exact {
   Resources.*[ Type == "AWS::IAM::Role" ].Properties.AssumeRolePolicyDocument.Statement[ Action == "sts:AssumeRoleWithWebIdentity" ] {
     Condition.StringEquals.'token.actions.githubusercontent.com:aud' == "sts.amazonaws.com"
-    Condition.StringEquals.'token.actions.githubusercontent.com:sub' exists
-    Condition.StringEquals.'token.actions.githubusercontent.com:ref' exists
-    Condition.StringEquals.'token.actions.githubusercontent.com:job_workflow_ref' exists
-    Condition.StringLike not exists
+    Condition.StringEquals.'token.actions.githubusercontent.com:sub' exists or
+    Condition.StringLike.'token.actions.githubusercontent.com:sub' == "repository_id:*"
+    Condition.StringEquals.'token.actions.githubusercontent.com:ref' exists or
+    Condition.StringLike.'token.actions.githubusercontent.com:ref'."Fn::If"[2] == "refs/heads/release/?*"
+    Condition.StringEquals.'token.actions.githubusercontent.com:job_workflow_ref' exists or
+    Condition.StringLike.'token.actions.githubusercontent.com:job_workflow_ref'[*]."Fn::Sub" == /@refs\/tags\/\$\{(WorkflowTag|DeployTag)\}(\.\*)?$/
+    when Condition.StringLike.'token.actions.githubusercontent.com:sub' exists {
+      Condition.StringEquals.'token.actions.githubusercontent.com:repository_owner_id' exists
+      Condition.StringEquals.'token.actions.githubusercontent.com:environment' exists
+    }
   }
 }
