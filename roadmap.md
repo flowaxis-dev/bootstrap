@@ -10,5 +10,6 @@
 - In review — Pipeline for stacks with roles and layer archives. Tagged as `v7`.
 - In review — Central publish, plan and apply roles with four locks, and two environments. Next: tag as `v8` after merge, then confirm in a real account that `token.actions.githubusercontent.com:sub` works as a policy variable, before moving any state.
 - In review — Shared use between applications of a prefix. Next: update the access stack by hand, then confirm in an account that one application reaches a queue and an API of another.
+- In review — Whole services with limits, protected retention, trust anchors and a budget. Next: run Access Analyzer, update the access stack of a sandbox account by hand, then create a bucket with Object Lock from a pipeline and confirm that another repository cannot change it.
 
 - Release flow in use: pull requests and tags are created by Core `flow.yml`. Next: confirm the first automatic tag of this repository.

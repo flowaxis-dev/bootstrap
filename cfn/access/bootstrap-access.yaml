@@ -57,10 +57,29 @@ Parameters:
     Type: String
     AllowedValues: ['true', 'false']
     Description: Use true only if the account has no token.actions.githubusercontent.com provider.
+  MonthlyBudget:
+    Type: String
+    Default: ''
+    AllowedPattern: '^([1-9][0-9]{0,6})?$'
+    Description: Optional monthly cost of the whole account in whole US dollars. With BudgetEmail it creates a budget with alerts. Empty creates nothing.
+  BudgetEmail:
+    Type: String
+    Default: ''
+    AllowedPattern: '^([^@\s]+@[^@\s]+\.[^@\s]+)?$'
+    Description: Address that gets the budget alerts. Required with MonthlyBudget.
+
+Rules:
+  BudgetNeedsBothValues:
+    Assertions:
+      - Assert: !Or
+          - !And [!Equals [!Ref MonthlyBudget, ''], !Equals [!Ref BudgetEmail, '']]
+          - !And [!Not [!Equals [!Ref MonthlyBudget, '']], !Not [!Equals [!Ref BudgetEmail, '']]]
+        AssertDescription: Set MonthlyBudget and BudgetEmail together, or leave both empty.
 
 Conditions:
   CreateProvider: !Equals [!Ref CreateOidcProvider, 'true']
   IsProd: !Equals [!Ref Environment, prod]
+  HasBudget: !Not [!Equals [!Ref MonthlyBudget, '']]
 
 Resources:
   TemplateBucketResource:
@@ -251,6 +270,36 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-publish'
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-plan'
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-apply'
+
+  # A budget belongs to the account and not to an application, so no pipeline role has budgets:*.
+  Budget:
+    Type: AWS::Budgets::Budget
+    Condition: HasBudget
+    Properties:
+      Budget:
+        BudgetName: !Sub '${Prefix}-monthly'
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudget
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetEmail
 
   OidcProvider:
     Type: AWS::IAM::OIDCProvider
@@ -557,8 +606,7 @@ Resources:
               StringEquals:
                 ssm:Overwrite: 'true'
           # SecureString parameters use the account's aws/ssm key. The service and the parameter ARN, not a key ID, limit this.
-          - Sid: OwnParameterKeys
-            Effect: Allow
+          - Effect: Allow
             Action: [kms:Encrypt, kms:GenerateDataKey]
             Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
             Condition:
@@ -567,8 +615,7 @@ Resources:
               StringLike:
                 kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/${!aws:PrincipalTag/flowaxis:parameters}/*'
           # Lambda decrypts the environment variables with the runtime role. The context, not a key ID, limits this.
-          - Sid: OwnEnvironment
-            Effect: Allow
+          - Effect: Allow
             Action: kms:Decrypt
             Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
             Condition:
@@ -578,8 +625,7 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}'
                   - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-${!aws:PrincipalTag/flowaxis:app}-*'
           # Use of what the applications share under the prefix. The policy of each role decides what it really gets.
-          - Sid: UseShared
-            Effect: Allow
+          - Effect: Allow
             Action: [dynamodb:*Item, dynamodb:DescribeStream, dynamodb:DescribeTable, dynamodb:GetRecords, dynamodb:GetShardIterator,
               dynamodb:PartiQL*, dynamodb:Query, dynamodb:Scan, events:PutEvents, lambda:InvokeFunction, s3:AbortMultipartUpload, s3:DeleteObject,
               s3:GetObject, s3:GetObjectVersion, s3:ListBucket, s3:PutObject, secretsmanager:DescribeSecret, secretsmanager:GetSecretValue,
@@ -603,8 +649,7 @@ Resources:
               StringEquals:
                 'aws:ResourceTag/flowaxis:prefix': !Ref Prefix
           # Applications of lambda-app.yaml, and resources that did not get the tag flowaxis:prefix yet.
-          - Sid: OwnTagged
-            Effect: Allow
+          - Effect: Allow
             Action: [cloudfront:CreateInvalidation, cognito-idp:Admin*, cognito-idp:DescribeUserPool*, cognito-idp:ListUsers*]
             Resource: '*'
             Condition:
@@ -627,7 +672,7 @@ Resources:
             Effect: Allow
             Action: execute-api:Invoke
             Resource: !Sub 'arn:*:execute-api:*:${AWS::AccountId}:*'
-          # ListStreams accepts no resource and returns only ARNs. Reading the records needs UseShared.
+          # ListStreams accepts no resource and returns only ARNs. Reading the records needs the statement for shared use.
           - Sid: FindStreams
             Effect: Allow
             Action: dynamodb:ListStreams
@@ -678,6 +723,11 @@ Resources:
             Condition:
               'Null':
                 'aws:PrincipalTag/flowaxis:app': 'true'
+          # Not even a bucket policy that names the session of the role opens a protected object.
+          - Sid: NeverUnlock
+            Effect: Deny
+            Action: s3:BypassGovernanceRetention
+            Resource: '*'
           # The buckets of the pipeline carry the prefix too.
           - Sid: NeverThePipelineBuckets
             Effect: Deny
@@ -1342,12 +1392,9 @@ Resources:
         Statement:
           - Sid: Named
             Effect: Allow
-            Action: [cloudwatch:GetDashboard, cloudwatch:ListTagsForResource, dynamodb:Describe*, dynamodb:GetResourcePolicy,
-              dynamodb:ListTagsOfResource, events:Describe*, events:ListTagsForResource, events:ListTargetsByRule, scheduler:GetSchedule,
-              scheduler:GetScheduleGroup, scheduler:ListTagsForResource, secretsmanager:DescribeSecret, secretsmanager:GetResourcePolicy,
-              secretsmanager:ListSecretVersionIds, sns:Get*Attributes, sns:GetDataProtectionPolicy, sns:ListSubscriptionsByTopic,
-              sns:ListTagsForResource, sqs:GetQueue*, sqs:ListQueueTags, states:DescribeActivity, states:DescribeStateMachine,
-              states:DescribeStateMachineAlias, states:List*]
+            Action: [cloudwatch:Get*, cloudwatch:List*, dynamodb:Describe*, dynamodb:Get*, dynamodb:List*, events:Describe*, events:Get*,
+              events:List*, scheduler:Get*, scheduler:List*, secretsmanager:DescribeSecret, secretsmanager:GetResourcePolicy,
+              secretsmanager:List*, sns:Get*, sns:List*, sqs:Get*, sqs:List*, states:Describe*, states:List*]
             Resource:
               - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Prefix}-*'
               - !Sub 'arn:${AWS::Partition}:cloudwatch::${AWS::AccountId}:dashboard/${Prefix}-*'
@@ -1365,22 +1412,17 @@ Resources:
               - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:activity:${Prefix}-*'
           - Sid: Functions
             Effect: Allow
-            Action: [lambda:GetAlias, lambda:GetFunction, lambda:GetFunctionCodeSigningConfig, lambda:GetFunctionConcurrency,
-              lambda:GetFunctionConfiguration, lambda:GetFunctionEventInvokeConfig, lambda:GetFunctionRecursionConfig,
-              lambda:GetFunctionUrlConfig, lambda:GetPolicy, lambda:GetProvisionedConcurrencyConfig, lambda:GetRuntimeManagementConfig,
-              lambda:ListAliases, lambda:ListTags, lambda:ListVersionsByFunction, lambda:GetLayerVersion, lambda:ListLayerVersions,
-              lambda:GetEventSourceMapping]
+            Action: [lambda:Get*, lambda:List*]
             Resource: '*'
           - Sid: Roles
             Effect: Allow
-            Action: [iam:GetPolicy, iam:GetPolicyVersion, iam:GetRole, iam:GetRolePolicy, iam:ListAttachedRolePolicies,
-              iam:ListInstanceProfilesForRole, iam:ListPolicyVersions, iam:ListRolePolicies]
+            Action: [iam:Get*, iam:List*]
             Resource:
               - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*'
               - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*'
           - Sid: Logs
             Effect: Allow
-            Action: [logs:Describe*Filters, logs:DescribeLogGroups, logs:ListTagsForResource]
+            Action: [logs:Describe*, logs:GetDataProtectionPolicy, logs:GetTransformer, logs:List*]
             Resource: '*'
           - Sid: Buckets
             Effect: Allow
@@ -1388,21 +1430,15 @@ Resources:
             Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-*'
           - Sid: Shared
             Effect: Allow
-            Action: [acm:ListCertificates, cloudfront:GetCachePolicy*, cloudfront:GetOriginAccessControl*, cloudfront:GetOriginRequestPolicy*,
-              cloudfront:GetResponseHeadersPolicy*, cloudfront:ListCachePolicies, cloudfront:ListOriginAccessControls,
-              cloudfront:ListOriginRequestPolicies, cloudfront:ListResponseHeadersPolicies, cloudwatch:DescribeAlarms,
-              cognito-idp:DescribeUserPoolDomain, ssm:DescribeParameters, states:ValidateStateMachineDefinition]
+            Action: [cloudwatch:DescribeAlarms, cognito-idp:DescribeUserPoolDomain, ssm:DescribeParameters, states:ValidateStateMachineDefinition]
             Resource: '*'
           # Resources with a generated ID.
           - Sid: ById
             Effect: Allow
-            Action: [acm:DescribeCertificate, acm:GetCertificate, acm:ListTagsForCertificate, apigateway:GET, cloudfront:DescribeFunction,
-              cloudfront:DescribeKeyValueStore, cloudfront:GetDistribution, cloudfront:GetDistributionConfig, cloudfront:GetFunction,
-              cloudfront:ListTagsForResource, cognito-identity:DescribeIdentityPool, cognito-identity:GetIdentityPoolRoles,
-              cognito-identity:ListTagsForResource, cognito-idp:DescribeIdentityProvider, cognito-idp:DescribeManagedLogin*,
-              cognito-idp:DescribeResourceServer, cognito-idp:DescribeRiskConfiguration, cognito-idp:DescribeUserPool,
-              cognito-idp:DescribeUserPoolClient, cognito-idp:GetGroup, cognito-idp:GetLogDeliveryConfiguration,
-              cognito-idp:GetUICustomization, cognito-idp:GetUserPoolMfaConfig, cognito-idp:ListTagsForResource]
+            Action: [acm:DescribeCertificate, acm:GetCertificate, acm:List*, apigateway:GET, cloudfront:Describe*, cloudfront:Get*,
+              cloudfront:List*, cognito-identity:DescribeIdentityPool, cognito-identity:GetIdentityPool*, cognito-identity:ListIdentityPools,
+              cognito-identity:ListTagsForResource, cognito-idp:Describe*, cognito-idp:Get*, cognito-idp:List*, rolesanywhere:Get*,
+              rolesanywhere:List*]
             Resource: '*'
 
   # Values that a plan has to compare: managed objects, parameters and secrets. A parameter or secret without the tag flowaxis:repo is shared.
@@ -1440,7 +1476,9 @@ Resources:
                   - !Sub 'secretsmanager.${AWS::Region}.amazonaws.com'
                   - !Sub 'ssm.${AWS::Region}.amazonaws.com'
 
-  # Apply only. Resources whose ARN has a name.
+  # Apply only, in this policy and in the next two. They allow whole services, or every action on one kind of resource, so that a new
+  # action of AWS needs no new version here. PipelineLimitsPolicy says what stays out, and PipelineLocksPolicy who owns what.
+  # This one has the resources whose ARN has a name.
   PipelineChangeNamedPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -1450,20 +1488,7 @@ Resources:
         Statement:
           - Sid: Named
             Effect: Allow
-            Action: [cloudwatch:DeleteAlarms, cloudwatch:DeleteDashboards, cloudwatch:DisableAlarmActions, cloudwatch:EnableAlarmActions,
-              cloudwatch:PutDashboard, cloudwatch:TagResource, cloudwatch:UntagResource, dynamodb:CreateTable,
-              dynamodb:DeleteResourcePolicy, dynamodb:DeleteTable, dynamodb:PutResourcePolicy, dynamodb:TagResource, dynamodb:UntagResource,
-              dynamodb:UpdateContinuousBackups, dynamodb:UpdateContributorInsights, dynamodb:UpdateTable, dynamodb:UpdateTimeToLive,
-              events:CreateArchive, events:CreateEventBus, events:DeleteArchive, events:DeleteEventBus, events:DeleteRule,
-              events:DisableRule, events:EnableRule, events:PutRule, events:PutTargets, events:RemoveTargets, events:TagResource,
-              events:UntagResource, events:UpdateArchive, events:UpdateEventBus, scheduler:Create*, scheduler:Delete*,
-              scheduler:TagResource, scheduler:UntagResource, scheduler:UpdateSchedule, secretsmanager:CreateSecret,
-              secretsmanager:DeleteResourcePolicy, secretsmanager:DeleteSecret, secretsmanager:PutSecretValue, secretsmanager:RestoreSecret,
-              secretsmanager:TagResource, secretsmanager:UntagResource, secretsmanager:UpdateSecret*, sns:AddPermission,
-              sns:ConfirmSubscription, sns:CreateTopic, sns:DeleteTopic, sns:PutDataProtectionPolicy, sns:RemovePermission,
-              sns:Set*Attributes, sns:Subscribe, sns:TagResource, sns:Unsubscribe, sns:UntagResource, sqs:AddPermission, sqs:CreateQueue,
-              sqs:DeleteQueue, sqs:RemovePermission, sqs:SetQueueAttributes, sqs:TagQueue, sqs:UntagQueue, states:Create*, states:Delete*,
-              states:PublishStateMachineVersion, states:TagResource, states:UntagResource, states:UpdateStateMachine*]
+            Action: [cloudwatch:*, dynamodb:*, events:*, scheduler:*, secretsmanager:*, sns:*, sqs:*, states:*]
             Resource:
               - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Prefix}-*'
               - !Sub 'arn:${AWS::Partition}:cloudwatch::${AWS::AccountId}:dashboard/${Prefix}-*'
@@ -1479,23 +1504,6 @@ Resources:
               - !Sub 'arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${Prefix}-*'
               - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${Prefix}-*'
               - !Sub 'arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:activity:${Prefix}-*'
-          # An alarm only notifies or calls a function.
-          - Sid: Alarms
-            Effect: Allow
-            Action: [cloudwatch:PutCompositeAlarm, cloudwatch:PutMetricAlarm]
-            Resource: !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Prefix}-*'
-            Condition:
-              'ForAllValues:StringLike':
-                cloudwatch:AlarmActions:
-                  - !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:*'
-                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:*'
-          - Sid: SecretPolicies
-            Effect: Allow
-            Action: secretsmanager:PutResourcePolicy
-            Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${Prefix}-*'
-            Condition:
-              Bool:
-                secretsmanager:BlockPublicPolicy: 'true'
 
   # Apply only. Functions, layers, logs, buckets, objects and parameters.
   PipelineChangeComputePolicy:
@@ -1507,62 +1515,28 @@ Resources:
         Statement:
           - Sid: Functions
             Effect: Allow
-            Action: [lambda:CreateAlias, lambda:CreateFunction, lambda:DeleteAlias, lambda:DeleteFunction, lambda:DeleteFunctionConcurrency,
-              lambda:DeleteFunctionEventInvokeConfig, lambda:DeleteProvisionedConcurrencyConfig, lambda:PublishVersion,
-              lambda:PutFunctionConcurrency, lambda:PutFunctionEventInvokeConfig, lambda:PutFunctionRecursionConfig,
-              lambda:PutProvisionedConcurrencyConfig, lambda:PutRuntimeManagementConfig, lambda:RemovePermission, lambda:TagResource,
-              lambda:UntagResource, lambda:UpdateAlias, lambda:UpdateFunctionCode, lambda:UpdateFunctionConfiguration,
-              lambda:UpdateFunctionEventInvokeConfig]
+            Action: lambda:*
             Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:*'
-          # AddPermission does not send lambda:EventSourceToken, so a condition on it would refuse every request.
-          # The control step of iac-opentofu requires the token of an Alexa Smart Home skill.
-          - Sid: ServicesMayInvoke
-            Effect: Allow
-            Action: lambda:AddPermission
-            Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:*'
-            Condition:
-              StringEquals:
-                lambda:Principal:
-                  - alexa-connectedhome.amazon.com
-                  - apigateway.amazonaws.com
-                  - cloudfront.amazonaws.com
-                  - cognito-idp.amazonaws.com
-                  - events.amazonaws.com
-                  - lambda.alarms.cloudwatch.amazonaws.com
-                  - logs.amazonaws.com
-                  - s3.amazonaws.com
-                  - scheduler.amazonaws.com
-                  - secretsmanager.amazonaws.com
-                  - sns.amazonaws.com
-          - Sid: UrlsWithIamOnly
-            Effect: Allow
-            Action: [lambda:CreateFunctionUrlConfig, lambda:DeleteFunctionUrlConfig, lambda:UpdateFunctionUrlConfig]
-            Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:*'
-            Condition:
-              StringEquals:
-                lambda:FunctionUrlAuthType: AWS_IAM
           - Sid: EventSources
             Effect: Allow
-            Action: [lambda:CreateEventSourceMapping, lambda:DeleteEventSourceMapping, lambda:UpdateEventSourceMapping]
+            Action: lambda:*EventSourceMapping
             Resource: '*'
           - Sid: LayersAndTags
             Effect: Allow
-            Action: [lambda:DeleteLayerVersion, lambda:PublishLayerVersion, lambda:TagResource, lambda:UntagResource]
+            Action: lambda:*
             Resource:
               - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:layer:${Prefix}-*'
               - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:event-source-mapping:*'
           - Sid: LogGroups
             Effect: Allow
-            Action: [logs:CreateLogGroup, logs:DeleteLogGroup, logs:DeleteMetricFilter, logs:DeleteRetentionPolicy, logs:DeleteSubscriptionFilter,
-              logs:PutMetricFilter, logs:PutRetentionPolicy, logs:PutSubscriptionFilter, logs:TagResource, logs:UntagResource]
+            Action: logs:*
             Resource:
               - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/*'
               - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Prefix}-*'
+          # Every setting of a bucket, and no action on its objects.
           - Sid: Buckets
             Effect: Allow
-            Action: [s3:CreateBucket, s3:DeleteBucket, s3:DeleteBucketPolicy, s3:DeleteBucketWebsite, s3:PutBucketCORS, s3:PutBucketLogging,
-              s3:PutBucketNotification, s3:PutBucketPolicy, s3:PutBucketTagging, s3:PutBucketVersioning, s3:PutBucketWebsite,
-              s3:PutEncryptionConfiguration, s3:PutLifecycleConfiguration, s3:TagResource, s3:UntagResource]
+            Action: [s3:CreateBucket, s3:DeleteBucket*, s3:Put*Configuration, s3:PutBucket*, s3:TagResource, s3:UntagResource]
             Resource: !Sub 'arn:${AWS::Partition}:s3:::${Prefix}-*'
           - Sid: ManagedObjects
             Effect: Allow
@@ -1594,35 +1568,18 @@ Resources:
   # Apply only. Runtime roles, and resources with a generated ID.
   PipelineChangeAccessPolicy:
     Type: AWS::IAM::ManagedPolicy
-    Metadata:
-      cfn-lint:
-        config:
-          # AWS asks for apigateway:TagResource in CreateStage with tags, but its action list has neither that nor UntagResource.
-          ignore_checks: [W3037]
     Properties:
       ManagedPolicyName: !Sub '${Prefix}-pipeline-change-access'
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
+          # Only kinds of resources that carry tags, because the tag is what separates the repositories here.
           - Sid: ById
             Effect: Allow
-            Action: [acm:AddTagsToCertificate, acm:DeleteCertificate, acm:RemoveTagsFromCertificate, acm:UpdateCertificateOptions,
-              apigateway:AddCertificateToDomain, apigateway:DELETE, apigateway:PATCH, apigateway:POST, apigateway:PUT,
-              apigateway:RemoveCertificateFromDomain, apigateway:TagResource, apigateway:UntagResource,
-              apigateway:UpdateRestApiPolicy, cloudfront:CreateInvalidation, cloudfront:DeleteDistribution,
-              cloudfront:DeleteFunction, cloudfront:DeleteKeyValueStore, cloudfront:PublishFunction, cloudfront:TagResource,
-              cloudfront:UntagResource, cloudfront:UpdateDistribution, cloudfront:UpdateFunction,
-              cloudfront:UpdateKeyValueStore, cognito-identity:DeleteIdentityPool, cognito-identity:TagResource,
-              cognito-identity:UntagResource, cognito-identity:UpdateIdentityPool, cognito-idp:AddCustomAttributes, cognito-idp:CreateGroup,
-              cognito-idp:CreateIdentityProvider, cognito-idp:CreateManagedLoginBranding, cognito-idp:CreateResourceServer,
-              cognito-idp:CreateUserPoolClient, cognito-idp:CreateUserPoolDomain, cognito-idp:DeleteGroup,
-              cognito-idp:DeleteIdentityProvider, cognito-idp:DeleteManagedLoginBranding, cognito-idp:DeleteResourceServer,
-              cognito-idp:DeleteUserPool, cognito-idp:DeleteUserPoolClient, cognito-idp:DeleteUserPoolDomain,
-              cognito-idp:SetRiskConfiguration, cognito-idp:SetUICustomization, cognito-idp:SetUserPoolMfaConfig, cognito-idp:TagResource,
-              cognito-idp:UntagResource, cognito-idp:UpdateGroup, cognito-idp:UpdateIdentityProvider,
-              cognito-idp:UpdateManagedLoginBranding, cognito-idp:UpdateResourceServer, cognito-idp:UpdateUserPool,
-              cognito-idp:UpdateUserPoolClient, cognito-idp:UpdateUserPoolDomain, acm:RequestCertificate, cloudfront:CreateDistribution,
-              cloudfront:CreateFunction, cloudfront:CreateKeyValueStore, cognito-identity:CreateIdentityPool, cognito-idp:CreateUserPool]
+            Action: [acm:*Certificate, acm:*CertificateOptions, acm:TagResource, acm:UntagResource, apigateway:*, cloudfront:*Distribution,
+              cloudfront:*DistributionTenant, cloudfront:*Function, cloudfront:*Invalidation, cloudfront:*KeyValueStore, cloudfront:*WebACL,
+              cloudfront:TagResource, cloudfront:UntagResource, cognito-identity:*IdentityPool, cognito-identity:TagResource,
+              cognito-identity:UntagResource, cognito-idp:*, rolesanywhere:*]
             Resource: '*'
           - Sid: RolesOnlyWithBoundary
             Effect: Allow
@@ -1641,21 +1598,11 @@ Resources:
             Action: [iam:CreatePolicy, iam:CreatePolicyVersion, iam:DeletePolicy, iam:DeletePolicyVersion, iam:SetDefaultPolicyVersion,
               iam:TagPolicy, iam:UntagPolicy]
             Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${Prefix}-*'
+          # No list of services: the ceiling limits the role wherever it goes, and the locks keep the roles of the pipeline out.
           - Sid: PassRoles
             Effect: Allow
             Action: iam:PassRole
             Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-*'
-            Condition:
-              StringEquals:
-                iam:PassedToService:
-                  - apigateway.amazonaws.com
-                  - cognito-idp.amazonaws.com
-                  - events.amazonaws.com
-                  - lambda.amazonaws.com
-                  - logs.amazonaws.com
-                  - scheduler.amazonaws.com
-                  - sns.amazonaws.com
-                  - states.amazonaws.com
 
   # The locks of Plan and Apply, which win over every Allow. The first one, on state and artifacts, is in the bucket policies above.
   PipelineLocksPolicy:
@@ -1735,8 +1682,9 @@ Resources:
           - Sid: NeverAnotherRepository
             Effect: Deny
             NotAction: [apigateway:GET, cognito-idp:DescribeUserPool, cognito-idp:ListTagsForResource, dynamodb:Describe*,
-              dynamodb:ListTagsOfResource, events:DescribeEventBus, events:ListTagsForResource, sns:*SubscriptionAttributes,
-              sns:GetTopicAttributes, sns:ListTagsForResource, sns:Subscribe, sns:Unsubscribe, sqs:GetQueue*, sqs:ListQueueTags]
+              dynamodb:ListTagsOfResource, events:DescribeEventBus, events:ListTagsForResource, s3:Get*Configuration, s3:GetBucket*,
+              s3:ListBucket, s3:ListTagsForResource, sns:*SubscriptionAttributes, sns:GetTopicAttributes, sns:ListTagsForResource,
+              sns:Subscribe, sns:Unsubscribe, sqs:GetQueue*, sqs:ListQueueTags]
             NotResource:
               - !Sub 'arn:*:apigateway:${AWS::Region}::/apis/*/integrations*'
               - !Sub 'arn:*:apigateway:${AWS::Region}::/apis/*/routes*'
@@ -1755,16 +1703,86 @@ Resources:
                 'aws:RequestTag/flowaxis:repo': 'false'
               StringNotEquals:
                 'aws:RequestTag/flowaxis:repo': '${token.actions.githubusercontent.com:sub}'
+
+  # What Plan and Apply never do, whoever owns the resource. The Allow statements above are wide on purpose, so a limit belongs here.
+  PipelineLimitsPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Prefix}-pipeline-limits'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
           # Data of the applications is no business of the pipeline. Reading a path returns every parameter below it.
           - Sid: NeverData
             Effect: Deny
-            Action: [cognito-idp:Admin*, cognito-idp:ListUsers*, dynamodb:*Item*, dynamodb:GetRecords, dynamodb:PartiQL*, dynamodb:Query,
-              dynamodb:Scan, events:PutEvents, sns:Publish, sqs:*Message*, sqs:PurgeQueue, ssm:GetParametersByPath]
+            Action: [cognito-idp:*UserImportJob, cognito-idp:Admin*, cognito-idp:ListUsers*, dynamodb:*Item*, dynamodb:*DataForReplication,
+              dynamodb:Export*, dynamodb:GetRecords, dynamodb:GetShardIterator, dynamodb:PartiQL*, dynamodb:Query, dynamodb:Scan,
+              dynamodb:Search*, dynamodb:StartBulkOperation, events:Put*Events, events:StartReplay, lambda:*DurableExecution*, lambda:Invoke*,
+              logs:CreateExportTask, logs:FilterLogEvents, logs:GetLogEvents, logs:GetLogRecord, logs:PutLogEvents, logs:StartLiveTail,
+              logs:StartQuery, logs:Unmask, sns:Publish*, sqs:*Message*, sqs:PurgeQueue, ssm:GetParametersByPath, states:GetActivityTask,
+              states:GetExecutionHistory, states:RedriveExecution, states:SendTask*, states:Start*Execution]
             Resource: '*'
+          # A protected object stays protected. IAM has no condition for the mode of a bucket, so the control step refuses COMPLIANCE.
+          - Sid: NeverUnlockObjects
+            Effect: Deny
+            Action: [s3:BypassGovernanceRetention, s3:DeleteObjectVersion, s3:PutObjectLegalHold, s3:PutObjectRetention]
+            Resource: '*'
+          # One action both closes and opens a bucket, and IAM does not see which. New buckets are closed already.
           - Sid: NeverPublicBuckets
             Effect: Deny
             Action: [s3:PutBucketAcl, s3:PutBucketOwnershipControls, s3:PutBucketPublicAccessBlock, s3:PutObject*Acl]
             Resource: '*'
+          # Who owns a trust anchor decides which certificates enter the account. An administrator creates it with trust-anchor.yaml.
+          - Sid: NeverTheTrustAnchors
+            Effect: Deny
+            Action: [rolesanywhere:CreateTrustAnchor, rolesanywhere:ImportCrl]
+            Resource: '*'
+          - Sid: AnchorsAreReadOnly
+            Effect: Deny
+            NotAction: [rolesanywhere:Get*, rolesanywhere:List*]
+            Resource:
+              - 'arn:*:rolesanywhere:*:*:crl/*'
+              - 'arn:*:rolesanywhere:*:*:trust-anchor/*'
+          # Private keys, other accounts and account-wide settings.
+          - Sid: NeverOutside
+            Effect: Deny
+            Action: [acm:*Member*, acm:ExportCertificate, cognito-idp:UpdateProvisionedLimit, dynamodb:AssociateTableReplica,
+              events:PutPermission, events:PutResourcePolicy, lambda:AddLayerVersionPermission, lambda:PutResourcePolicy,
+              logs:PutResourcePolicy, secretsmanager:*CrossAccount*]
+            Resource: '*'
+          # An AWS service and not another account or everybody. AddPermission does not send lambda:EventSourceToken, so a condition on it
+          # would refuse every request: the control step of iac-opentofu requires the token of an Alexa Smart Home skill.
+          - Sid: OnlyServicesInvoke
+            Effect: Deny
+            Action: lambda:AddPermission
+            Resource: '*'
+            Condition:
+              StringNotLike:
+                lambda:Principal: ['*.amazonaws.com', alexa-connectedhome.amazon.com]
+          - Sid: UrlsWithIamOnly
+            Effect: Deny
+            Action: [lambda:CreateFunctionUrlConfig, lambda:UpdateFunctionUrlConfig]
+            Resource: '*'
+            Condition:
+              StringNotEquals:
+                lambda:FunctionUrlAuthType: AWS_IAM
+          # An alarm only notifies or calls a function.
+          - Sid: AlarmsOnlyNotify
+            Effect: Deny
+            Action: [cloudwatch:PutCompositeAlarm, cloudwatch:PutMetricAlarm]
+            Resource: '*'
+            Condition:
+              'ForAnyValue:StringNotLike':
+                cloudwatch:AlarmActions:
+                  - !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:*'
+                  - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:*'
+          - Sid: NeverPublicSecrets
+            Effect: Deny
+            Action: secretsmanager:PutResourcePolicy
+            Resource: '*'
+            Condition:
+              BoolIfExists:
+                secretsmanager:BlockPublicPolicy: 'false'
 
   # The three roles that every repository of GitHubOrg shares. The subject must be repository_id:<ID>, which each repository
   # has to ask GitHub for, because the policies compare it with keys and tags. A subject in the default format is refused.
@@ -1829,6 +1847,7 @@ Resources:
       MaxSessionDuration: 3600
       ManagedPolicyArns:
         - !Ref PipelineLocksPolicy
+        - !Ref PipelineLimitsPolicy
         - !Ref PipelineStatePolicy
         - !Ref PipelineViewPolicy
         - !Ref PipelineViewValuesPolicy
@@ -1865,6 +1884,7 @@ Resources:
       MaxSessionDuration: 3600
       ManagedPolicyArns:
         - !Ref PipelineLocksPolicy
+        - !Ref PipelineLimitsPolicy
         - !Ref PipelineStatePolicy
         - !Ref PipelineViewPolicy
         - !Ref PipelineViewValuesPolicy
