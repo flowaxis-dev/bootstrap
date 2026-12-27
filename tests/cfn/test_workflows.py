@@ -1,0 +1,18 @@
+"""The flow opens pull requests that the review has to accept, so both come from the same commit of Core."""
+from pathlib import Path
+import re
+import unittest
+
+WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_flow_and_review_use_the_same_core(self):
+        pins = [re.search(rf"flowaxis-dev/core/.github/workflows/{name}@([0-9a-f]{{40}}) # v", (WORKFLOWS / caller).read_text())
+                for caller, name in (("release-flow.yml", "flow.yml"), ("check.yml", "review.yml"))]
+        self.assertTrue(all(pins))
+        self.assertEqual(pins[0][1], pins[1][1])
+
+
+if __name__ == "__main__":
+    unittest.main()
