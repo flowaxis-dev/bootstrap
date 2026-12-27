@@ -1594,6 +1594,11 @@ Resources:
   # Apply only. Runtime roles, and resources with a generated ID.
   PipelineChangeAccessPolicy:
     Type: AWS::IAM::ManagedPolicy
+    Metadata:
+      cfn-lint:
+        config:
+          # AWS asks for apigateway:TagResource in CreateStage with tags, but its action list has neither that nor UntagResource.
+          ignore_checks: [W3037]
     Properties:
       ManagedPolicyName: !Sub '${Prefix}-pipeline-change-access'
       PolicyDocument:
@@ -1603,9 +1608,10 @@ Resources:
             Effect: Allow
             Action: [acm:AddTagsToCertificate, acm:DeleteCertificate, acm:RemoveTagsFromCertificate, acm:UpdateCertificateOptions,
               apigateway:AddCertificateToDomain, apigateway:DELETE, apigateway:PATCH, apigateway:POST, apigateway:PUT,
-              apigateway:RemoveCertificateFromDomain, apigateway:UpdateRestApiPolicy, cloudfront:CreateInvalidation,
-              cloudfront:DeleteDistribution, cloudfront:DeleteFunction, cloudfront:DeleteKeyValueStore, cloudfront:PublishFunction,
-              cloudfront:TagResource, cloudfront:UntagResource, cloudfront:UpdateDistribution, cloudfront:UpdateFunction,
+              apigateway:RemoveCertificateFromDomain, apigateway:TagResource, apigateway:UntagResource,
+              apigateway:UpdateRestApiPolicy, cloudfront:CreateInvalidation, cloudfront:DeleteDistribution,
+              cloudfront:DeleteFunction, cloudfront:DeleteKeyValueStore, cloudfront:PublishFunction, cloudfront:TagResource,
+              cloudfront:UntagResource, cloudfront:UpdateDistribution, cloudfront:UpdateFunction,
               cloudfront:UpdateKeyValueStore, cognito-identity:DeleteIdentityPool, cognito-identity:TagResource,
               cognito-identity:UntagResource, cognito-identity:UpdateIdentityPool, cognito-idp:AddCustomAttributes, cognito-idp:CreateGroup,
               cognito-idp:CreateIdentityProvider, cognito-idp:CreateManagedLoginBranding, cognito-idp:CreateResourceServer,
