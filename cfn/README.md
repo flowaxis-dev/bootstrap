@@ -17,7 +17,7 @@ Draft for review. Nothing here is applied by CI and nothing runs against AWS fro
 | `<Prefix>-iam-exec-app` | CloudFormation, for `<Prefix>-app-*` | Write the roles `<Prefix>-*-publish`, `-plan` and `-apply` with the boundary `<Prefix>-delivery-ceiling`, and the policies `<Prefix>-*-read`, `-write` and `-guard`. |
 | `<Prefix>-iam-exec-roles` | CloudFormation, for `<Prefix>-roles-*` | Write the roles and policies `<Prefix>-roles-*`, the roles with the boundary `<Prefix>-roles-ceiling`. |
 | `<Prefix>-layer-publisher` | GitHub OIDC, `layer-publish.yml`, environment `<Environment>` | Create objects under `layers/` in the template bucket without overwriting. Cannot read anything. |
-| `<Prefix>-publish` | GitHub OIDC, any repository of `GitHubOrg`, `cloud-aws` `lambda-publish.yml` | Create ZIPs under the ID of the running repository, without overwriting. |
+| `<Prefix>-publish` | GitHub OIDC, any repository of `GitHubOrg`, `cloud-aws` `lambda-publish.yml` or `site-publish.yml` | Create ZIPs under the ID of the running repository, without overwriting. |
 | `<Prefix>-plan` | GitHub OIDC, any repository of `GitHubOrg`, `iac-opentofu` `plan.yml` | Read the own state, the registries and the infrastructure. Changes nothing. |
 | `<Prefix>-apply` | GitHub OIDC, any repository of `GitHubOrg`, `iac-opentofu` `deploy.yml` | Change the infrastructure and write the own state and registry. |
 
@@ -75,6 +75,15 @@ aws cloudformation deploy --stack-name <Prefix>-anchor-<Name> --template-file cf
 ```
 
 `RepositoryId` is the only repository whose roles may trust the anchor. IAM does not compare the anchor in the trust of a role, so the control step of `iac-opentofu` `v3.3` does. The pipeline of that repository then creates the role and the profile.
+
+### Static sites
+
+A site is a private bucket behind CloudFront. `modules/static-site` in `iac-opentofu` creates it with the central roles, and no repository needs a role of its own.
+
+- **Origin access control.** This stack creates one, `<Prefix>-site`, for every site of the prefix. AWS gives it neither a tag nor a name in the ARN, so a pipeline that could create one could also change those of others. Sharing it opens nothing: the policy of each bucket accepts only its own distribution, by `aws:SourceArn`. The deploy workflow finds it by name and passes the ID to the root, so nobody copies it.
+- **Cache, origin request and response headers policies** stay read only for the same reason. The managed ones cover the cache and the APIs. Own headers, such as the CSP, come from a CloudFront function, which carries the tags of its repository.
+- **Files.** Apply uploads them with the tag `flowaxis:repo` of the repository, as for every object. It cannot write an object without it.
+- **Domain.** The certificate must be in `us-east-1`, and Apply may request it there from any region. Route 53 and WAF stay out: a DNS record has no owner tag, so IAM would let a repository change the records of the others in a shared zone.
 
 ### Shared use
 
@@ -216,7 +225,7 @@ Always denied: the pipeline roles and policies, the OIDC provider, the `<Prefix>
 
 | Service | What stays out | Why |
 |---|---|---|
-| CloudFront | Origin access controls and cache, origin request and response headers policies are read only. Use the managed ones or create them outside. | They accept neither a name in the ARN nor a tag. |
+| CloudFront | Origin access controls and cache, origin request and response headers policies are read only. Private buckets use the [shared access control](#static-sites). Use the managed cache and origin request policies, and a CloudFront function for own response headers. | They accept neither a name in the ARN nor a tag, so one repository could change those of another. |
 | Cognito | Identity pool role mappings are read only. | `SetIdentityPoolRoles` accepts neither a name nor a tag. |
 | API Gateway | No account settings, no VPC links and no access logs for HTTP APIs. | Account-wide settings, network, and `logs:CreateLogDelivery` on `*`. |
 | Step Functions | No execution logging. | It also needs the account-wide `logs:*LogDelivery` actions. |
@@ -238,6 +247,10 @@ Always denied: the pipeline roles and policies, the OIDC provider, the `<Prefix>
 ## Which versions need an update
 
 From `v8.3.1` on, each version has a [GitHub Release](https://github.com/flowaxis-dev/bootstrap/releases). When `access/bootstrap-access.yaml` changed since the version before, its title and a box at the top ask for a manual UPDATE of `<Prefix>-access`. When you skip versions, read the ones in between too. `v8.3.0` and older have no Release: see the sections below.
+
+## Update to `v8.4`
+
+For static sites. Update `<Prefix>-access` by hand, with `CAPABILITY_NAMED_IAM` and the same parameters. Coming from `v8.3`, the change set must show one new resource, `SiteAccessControl`, and one change in place, the trust of `<Prefix>-publish`, which also accepts `site-publish.yml`. Nothing is removed or replaced. The person who runs it needs `cloudfront:CreateOriginAccessControl`. A Lambda application does not need this version.
 
 ## Update to `v8.3`
 
