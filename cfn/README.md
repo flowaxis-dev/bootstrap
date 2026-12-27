@@ -40,6 +40,42 @@ Every repository of `GitHubOrg` uses the same three roles, so a new repository n
 
 Each repository must ask GitHub for the subject `repository_id:<ID>`, because it is the only claim that AWS keeps in the session. A token in the default format is refused. The setup is in `docs/pipeline-v2.md` of `flowaxis-dev/core`.
 
+### Whole services, with limits
+
+Plan and Apply have no list of single actions for the services below. An action that AWS adds to them, or that an application needs for the first time, works without a new version of this template.
+
+| Services | What limits them |
+|---|---|
+| Alarms and dashboards, DynamoDB, EventBridge, Scheduler, Secrets Manager, SNS, SQS, Step Functions | Names `<Prefix>-*` |
+| S3 | Every setting of buckets `<Prefix>-*`. Actions on objects stay in a list |
+| Lambda, CloudWatch Logs | Every function, and the log groups of the prefix and of Lambda |
+| API Gateway, Cognito user pools, Roles Anywhere profiles | The tag of the owner |
+| ACM, CloudFront, Cognito identity pools | Only kinds of resources that carry tags, because the tag separates the repositories |
+
+IAM keeps a closed list, and so does SSM. A service outside the table still needs a new version and a manual update.
+
+`<Prefix>-pipeline-limits` holds what stays refused on purpose, whoever owns the resource:
+
+- **Data.** Items, messages, log contents, executions, function calls and Cognito users.
+- **Protected objects.** `s3:BypassGovernanceRetention`, `s3:PutObjectRetention`, `s3:PutObjectLegalHold` and deleting a version. The runtime ceiling refuses the bypass too.
+- **Public access.** The public access block, ownership and ACLs of buckets, function URLs without `AWS_IAM`, and secret policies without `BlockPublicPolicy`.
+- **Trust anchors and revocation lists** of Roles Anywhere. See [Trust anchors](#trust-anchors).
+- **Other accounts and private keys.** Exporting a certificate, sharing a layer, an event bus or a log group, and permissions to call a function for anything but an AWS service.
+- **Alarms** that do more than notify a topic or call a function of the account.
+
+The price of not listing each action: if AWS adds one that reads data under a new name, in a service of the table, Apply has it until it enters the limits.
+
+### Trust anchors
+
+A machine outside AWS enters with a certificate through IAM Roles Anywhere. Whoever controls the trust anchor decides which certificates enter the account, so an administrator creates it and no pipeline changes it:
+
+```sh
+aws cloudformation deploy --stack-name <Prefix>-anchor-<Name> --template-file cfn/access/trust-anchor.yaml \
+  --parameter-overrides Prefix=<Prefix> Name=<Name> RepositoryId=<ID> CertificateBundle="$(cat ca.pem)"
+```
+
+`RepositoryId` is the only repository whose roles may trust the anchor. IAM does not compare the anchor in the trust of a role, so the control step of `iac-opentofu` `v3.3` does. The pipeline of that repository then creates the role and the profile.
+
 ### Shared use
 
 Applications of the same prefix and account share everything they use. Only roles and policies belong to one application. No list and no approval is needed: the policy of the application's own runtime role names what it uses.
@@ -63,7 +99,9 @@ Applications of the same prefix and account share everything they use. Only role
 - A route, integration, domain mapping or subscription that one repository added to a resource of another.
 
 - `iam:PassRole`. AWS says that tags give no reliable result there.
-- Buckets of applications and their objects. General purpose buckets do not evaluate tags unless each bucket enables it.
+- Buckets of applications and their objects, until ABAC is on in the bucket. `iac-opentofu` `v3.3` turns it on after each run with the AWS provider 6.23 or newer.
+- The mode of Object Lock. IAM has no condition for it, and `COMPLIANCE` cannot be undone, so the step refuses it.
+- The trust anchor and the certificate that a role accepts, and the roles in a Roles Anywhere profile.
 - A resource without `flowaxis:repo`, such as one made by hand or not yet applied with the tag, and every service that does not evaluate tags in an action. An untagged parameter or secret under the prefix is shared: every repository can read it. Tag what belongs to one repository only.
 - The tag `flowaxis:app` of a runtime role, which decides what the function reaches.
 - The skill ID in a permission for Alexa Smart Home (`alexa-connectedhome.amazon.com`). Apply may add that permission, and AWS does not give `lambda:AddPermission` a condition key for the token. The step refuses a permission without `event_source_token`, because any skill could then call the function.
@@ -197,6 +235,14 @@ Always denied: the pipeline roles and policies, the OIDC provider, the `<Prefix>
 - The functions of the application may read its data and write `WritableParameter`. Apply deploys their code, so the review of the plan protects that data too.
 - A resource deleted outside OpenTofu may give 403 instead of 404 on the next plan, because the tag no longer exists. Remove it from the state.
 
+## Update to `v8.3`
+
+1. Move the applications to `iac-opentofu/...@v3.3.0` first. From this update on, IAM lets a pipeline turn on Object Lock, and only that version refuses `COMPLIANCE`. With `DeployTag=v3` an application could still call an older one. `DeployTag=v3.3.0` closes that, and then every new version of `iac-opentofu` needs an update here.
+2. Update `<Prefix>-access` by hand, with `CAPABILITY_NAMED_IAM` and the same parameters. Coming from `v8.2.1` or `v8.2.2`, the change set must show one new policy, `<Prefix>-pipeline-limits`, and changes in place in `<Prefix>-runtime-ceiling`, `<Prefix>-pipeline-view`, `<Prefix>-pipeline-change-named`, `<Prefix>-pipeline-change-compute`, `<Prefix>-pipeline-change-access`, `<Prefix>-pipeline-locks` and the roles `<Prefix>-plan` and `<Prefix>-apply`. Nothing is removed or replaced.
+3. Run the deploy of each application once, so that ABAC is on in its buckets.
+
+`MonthlyBudget` and `BudgetEmail` are new and optional. Together they create `<Prefix>-monthly`, a budget for the whole account that warns at 80% spent and at 100% forecast. Empty, they create nothing. No pipeline can change it. The address is a parameter of the stack, so whoever reads the stack sees it.
+
 ## Update to `v8.2.1`
 
 `v8.2.0` refuses `CreateStage` of an HTTP API with tags, because AWS also asks for `apigateway:TagResource`. Update `<Prefix>-access` by hand, with `CAPABILITY_NAMED_IAM` and the same parameters. Coming from `v8.2.0`, the change set must show one policy changed in place, `<Prefix>-pipeline-change-access`, and nothing else. Coming from an older version, it also shows what the next section lists, and the steps there apply.
@@ -248,7 +294,7 @@ A new tag of `iac-opentofu` or `cloud-aws` for one application changes `DeployTa
 
 ## Parameters
 
-`Prefix`, `GitHubOrg`, `GitHubOrgId`, `WorkflowOrg`, `WorkflowRepo`, `CallerRepo`, `CallerRepoId`, `Environment`, `WorkflowTag`, `DeployTag`, `ProposerPrincipalArn`, `CreateOidcProvider`. The stack creates its own private template bucket `<Prefix>-templates-<account>-<region>` (versioned, SSE-S3, public access blocked, TLS only, Retain). There are no defaults tied to any project. Confirm before launch that the account has no existing GitHub OIDC provider when you pass `false`. Create the stack with termination protection on (`aws cloudformation create-stack --enable-termination-protection`, or `update-termination-protection` afterwards); it cannot be set from the template. The roles, the buckets and the OIDC provider carry `flowaxis:*` tags. Managed policies and bucket policies do not. Use WorkflowOrg=GitHubOrg with your own copy of the workflows, or point WorkflowOrg at a public organization to consume its reusable workflows by immutable tag; nothing runs in that organization, the code runs in your runners and your account.
+`Prefix`, `GitHubOrg`, `GitHubOrgId`, `WorkflowOrg`, `WorkflowRepo`, `CallerRepo`, `CallerRepoId`, `Environment`, `WorkflowTag`, `DeployTag`, `ProposerPrincipalArn`, `CreateOidcProvider`, and the optional `MonthlyBudget` and `BudgetEmail`. The stack creates its own private template bucket `<Prefix>-templates-<account>-<region>` (versioned, SSE-S3, public access blocked, TLS only, Retain). There are no defaults tied to any project. Confirm before launch that the account has no existing GitHub OIDC provider when you pass `false`. Create the stack with termination protection on (`aws cloudformation create-stack --enable-termination-protection`, or `update-termination-protection` afterwards); it cannot be set from the template. The roles, the buckets and the OIDC provider carry `flowaxis:*` tags. Managed policies and bucket policies do not. Use WorkflowOrg=GitHubOrg with your own copy of the workflows, or point WorkflowOrg at a public organization to consume its reusable workflows by immutable tag; nothing runs in that organization, the code runs in your runners and your account.
 
 ## Validate locally
 
