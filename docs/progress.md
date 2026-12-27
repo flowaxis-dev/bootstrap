@@ -37,3 +37,7 @@ By decision of the owner, applications of the same prefix and account share ever
 ## 2026-12-27 · Tags on API stages
 
 A deployment with `v8.2.0` failed in `CreateStage` with tags: AWS asked for `apigateway:TagResource` on `/apis/<id>/stages`, and no policy allowed it. `<Prefix>-pipeline-change-access` now allows it, and `apigateway:UntagResource` for symmetry. The locks did not change: a stage with the tag of another repository stays refused, and Plan gets neither action. The action list of AWS that `cfn-lint` uses has neither name, so W3037 is off for this policy only; without that, the two new names are the only ones it reports. The first is confirmed by the error, the second is not. `tests/cfn/run.sh` passes locally with 103 tests. Not validated with Access Analyzer or an account.
+
+## 2026-12-27 · Branch names of the release flow
+
+`release-flow.yml` and the review check use Core `v2.2.1`, so `feat/**`, `chore/**` and `claude/**` work like `feature/**`, `dev/**` and `fix/**`. A test keeps both on the same commit, because an older review refuses the names that a newer flow accepts. No template changed, so `<Prefix>-access` needs no update for this version.
