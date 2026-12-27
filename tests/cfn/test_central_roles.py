@@ -229,6 +229,16 @@ class OwnerLockTests(CentralCase):
         self.check(False, "ApplyRole", *create, **{NEW: OTHER})
         self.check(False, "ApplyRole", "lambda:TagResource", FUNCTION, **{TAG: ME, NEW: OTHER})
 
+    def test_the_stage_of_an_api_takes_tags(self):
+        # CreateStage with tags asks for apigateway:TagResource on the collection of stages, besides apigateway:POST.
+        for action in ("apigateway:TagResource", "apigateway:UntagResource"):
+            for resource in (API + "/stages", API + "/stages/live"):
+                self.check(True, "ApplyRole", action, resource, **{TAG: ME})
+                self.check(False, "ApplyRole", action, resource, **{TAG: OTHER})
+                self.check(False, "PlanRole", action, resource, **{TAG: ME})
+        self.check(True, "ApplyRole", "apigateway:TagResource", API + "/stages", **{NEW: ME})
+        self.check(False, "ApplyRole", "apigateway:TagResource", API + "/stages", **{NEW: OTHER})
+
     def test_data_of_the_applications_stays_out(self):
         table = f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/fx-api"
         for role in ("PlanRole", "ApplyRole"):

@@ -197,6 +197,10 @@ Always denied: the pipeline roles and policies, the OIDC provider, the `<Prefix>
 - The functions of the application may read its data and write `WritableParameter`. Apply deploys their code, so the review of the plan protects that data too.
 - A resource deleted outside OpenTofu may give 403 instead of 404 on the next plan, because the tag no longer exists. Remove it from the state.
 
+## Update to `v8.2.1`
+
+`v8.2.0` refuses `CreateStage` of an HTTP API with tags, because AWS also asks for `apigateway:TagResource`. Update `<Prefix>-access` by hand, with `CAPABILITY_NAMED_IAM` and the same parameters. Coming from `v8.2.0`, the change set must show one policy changed in place, `<Prefix>-pipeline-change-access`, and nothing else. Coming from an older version, it also shows what the next section lists, and the steps there apply.
+
 ## Update to `v8.2`
 
 Update `<Prefix>-access` by hand in each account, with `CAPABILITY_NAMED_IAM` and the same parameters. The change set must show two policies changed in place, `<Prefix>-runtime-ceiling` and `<Prefix>-pipeline-locks`, and nothing else. From then on the applications share what [Shared use](#shared-use) lists, secrets included. `iac-opentofu` `v3.2` adds the tag `flowaxis:prefix` and accepts routes, mappings and subscriptions in resources of other repositories. With `DeployTag=v3` it needs no change here.
