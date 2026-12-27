@@ -190,6 +190,8 @@ def conditions(block, context):
                 matched = (wanted == ["true"]) != present
             elif operator in ("StringEquals", "Bool"):
                 matched = present and str(actual) in wanted
+            elif operator == "BoolIfExists":
+                matched = not present or str(actual) in wanted
             elif operator == "StringNotEquals":
                 matched = not present or str(actual) not in wanted
             elif operator in ("StringLike", "ArnEquals", "ArnLike"):

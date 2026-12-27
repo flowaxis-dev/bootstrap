@@ -41,3 +41,11 @@ A deployment with `v8.2.0` failed in `CreateStage` with tags: AWS asked for `api
 ## 2026-12-27 · Branch names of the release flow
 
 `release-flow.yml` and the review check use Core `v2.2.1`, so `feat/**`, `chore/**` and `claude/**` work like `feature/**`, `dev/**` and `fix/**`. A test keeps both on the same commit, because an older review refuses the names that a newer flow accepts. No template changed, so `<Prefix>-access` needs no update for this version.
+
+## 2026-12-27 · Whole services instead of single actions
+
+The template changed three times in two days, and two of those were only an action missing from a list. By decision of the owner, Plan and Apply now have whole services, or every action on one kind of resource, on the same resources as before. The new `<Prefix>-pipeline-limits` refuses what must stay out. IAM and SSM keep closed lists. The owner lock did not change, except that the settings of buckets can be read by other repositories, like those of queues and tables. The list of services in `iam:PassRole` is gone, because the ceiling limits each role wherever it goes. `lambda:AddPermission` accepts any AWS service instead of eleven.
+
+Protected retention came with it: Object Lock, Roles Anywhere profiles, a template for trust anchors that only an administrator launches, and an optional budget.
+
+The newly allowed actions were listed by comparing both versions with the AWS service reference. That list is what filled the limits. `tests/cfn/run.sh` passes locally with 115 tests. One old test changed on purpose: it refused `ec2.amazonaws.com` as the caller of a function. With the longest names the largest policy, the runtime ceiling, has 6,106 of 6,144 characters, so the next addition there has to shorten something. Policy was NOT validated with Access Analyzer — manual review required before attachment. Nothing ran in an account. AWS does not say whether `CreateProfile` needs `iam:PassRole`; Apply has it for its own roles in any case.

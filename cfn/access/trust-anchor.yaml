@@ -1,0 +1,44 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  One IAM Roles Anywhere trust anchor for a machine outside AWS, tied to the repository that owns it. A human launches it, never a
+  pipeline, because whoever controls the anchor decides which certificates enter the account. Name this stack <Prefix>-anchor-<Name>.
+
+Parameters:
+  Prefix:
+    Type: String
+    AllowedPattern: '^[a-z][a-z0-9-]{1,11}$'
+    Description: Prefix of the <Prefix>-access stack.
+  Name:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{0,39}$'
+  RepositoryId:
+    Type: String
+    AllowedPattern: '^[1-9][0-9]{0,19}$'
+    Description: Numeric ID of the only repository whose roles may trust this anchor (gh api repos/<org>/<repo> --jq .id).
+  CertificateBundle:
+    Type: String
+    AllowedPattern: '^-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s-]+-----END CERTIFICATE-----\s*$'
+    Description: PEM of the certificate authority. Use one that signs only for this purpose, and never paste a private key.
+
+Resources:
+  Anchor:
+    Type: AWS::RolesAnywhere::TrustAnchor
+    Properties:
+      Name: !Sub '${Prefix}-${Name}'
+      Enabled: true
+      Source:
+        SourceType: CERTIFICATE_BUNDLE
+        SourceData:
+          X509CertificateData: !Ref CertificateBundle
+      Tags:
+        - Key: 'flowaxis:prefix'
+          Value: !Ref Prefix
+        - Key: 'flowaxis:managed-by'
+          Value: cloudformation
+        - Key: 'flowaxis:repo'
+          Value: !Sub 'repository_id:${RepositoryId}'
+
+Outputs:
+  TrustAnchorArn:
+    Description: Input of the root module that creates the role and the profile.
+    Value: !GetAtt Anchor.TrustAnchorArn

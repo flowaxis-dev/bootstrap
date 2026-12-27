@@ -79,7 +79,8 @@ class TrustTests(CentralCase):
         for role, name in (("PublishRole", "fx-publish"), ("PlanRole", "fx-plan"), ("ApplyRole", "fx-apply")):
             self.assertEqual(self.template.arn(role), IAM + "role/" + name)
         for role in ("PlanRole", "ApplyRole"):
-            self.assertIn(IAM + "policy/fx-pipeline-locks", self.template.resources[role]["Properties"]["ManagedPolicyArns"])
+            for name in ("locks", "limits"):
+                self.assertIn(IAM + "policy/fx-pipeline-" + name, self.template.resources[role]["Properties"]["ManagedPolicyArns"])
 
 
 class StateLockTests(CentralCase):
@@ -212,15 +213,15 @@ class OwnerLockTests(CentralCase):
         for action, resource in self.CHANGES:
             self.check(False, "PlanRole", action, resource, **{TAG: ME})
 
-    def test_only_listed_services_may_invoke(self):
+    def test_only_services_may_invoke(self):
         # The authorization reference gives AddPermission only these keys: a tag, lambda:Principal and lambda:FunctionUrlAuthType.
         # The policy must not ask for lambda:EventSourceToken, which AWS sends with InvokeFunction only.
-        for principal in ("alexa-connectedhome.amazon.com", "apigateway.amazonaws.com", "events.amazonaws.com"):
+        for principal in ("alexa-connectedhome.amazon.com", "apigateway.amazonaws.com", "events.amazonaws.com", "a-new-service.amazonaws.com"):
             context = {"lambda:Principal": principal}
             self.check(True, "ApplyRole", "lambda:AddPermission", FUNCTION, **{TAG: ME}, **context)
             self.check(False, "ApplyRole", "lambda:AddPermission", FUNCTION, **{TAG: OTHER}, **context)
             self.check(False, "PlanRole", "lambda:AddPermission", FUNCTION, **{TAG: ME}, **context)
-        for principal in ("*", "444455556666", "ec2.amazonaws.com", "alexa-connectedhome.amazonaws.com"):
+        for principal in ("*", "444455556666", "arn:aws:iam::444455556666:root", "amazonaws.com", "evil.example.com"):
             self.check(False, "ApplyRole", "lambda:AddPermission", FUNCTION, **{TAG: ME, "lambda:Principal": principal})
 
     def test_nobody_signs_with_another_owner(self):
@@ -280,6 +281,107 @@ class OwnerLockTests(CentralCase):
             if resource["Type"] in ("AWS::IAM::ManagedPolicy", "AWS::S3::BucketPolicy"):
                 text = json.dumps(resource).replace(SUB, "")
                 self.assertNotIn("token.actions.githubusercontent.com:", text, name)
+
+
+class ServiceTests(CentralCase):
+    """Whole services are allowed, so that a new action needs no new version. The limits say what stays out."""
+    BUCKET = "arn:aws:s3:::fx-backup"
+    ALARM = f"arn:aws:cloudwatch:{REGION}:{ACCOUNT}:alarm:fx-api"
+    LOGS = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/aws/lambda/api"
+    PROFILE = f"arn:aws:rolesanywhere:{REGION}:{ACCOUNT}:profile/1"
+    ANCHOR = f"arn:aws:rolesanywhere:{REGION}:{ACCOUNT}:trust-anchor/1"
+    LAYER = f"arn:aws:lambda:{REGION}:{ACCOUNT}:layer:fx-a"
+
+    def test_an_action_that_nobody_listed(self):
+        for action, resource in (("sqs:NewSetting", QUEUE), ("dynamodb:NewSetting", TABLE), ("lambda:PutNewConfig", FUNCTION),
+                                 ("logs:PutNewPolicy", self.LOGS), ("events:NewSetting", BUS), ("s3:PutBucketNewSetting", self.BUCKET),
+                                 ("s3:PutNewConfiguration", self.BUCKET), ("cognito-idp:SetNewSetting", POOL), ("apigateway:NewAction", API),
+                                 ("rolesanywhere:PutNewSetting", self.PROFILE)):
+            self.check(True, "ApplyRole", action, resource, **{TAG: ME})
+            self.check(False, "ApplyRole", action, resource, **{TAG: OTHER})
+            self.check(False, "PlanRole", action, resource, **{TAG: ME})
+
+    def test_services_and_names_out_of_the_list(self):
+        for action, resource in (("ec2:RunInstances", "*"), ("budgets:ModifyBudget", "*"), ("iam:CreateUser", "*"), ("iam:NewAction", IAM + "role/fx-a"),
+                                 ("sqs:DeleteQueue", QUEUE.replace("fx-", "zz-")), ("s3:PutBucketPolicy", "arn:aws:s3:::zz-backup"),
+                                 ("cloudfront:CreateOriginAccessControl", "*"), ("cloudfront:DeleteKeyGroup", "*"),
+                                 ("cloudfront:CreateSavingsPlan", "*"), ("cognito-identity:SetIdentityPoolRoles", "*"),
+                                 ("cognito-identity:GetOpenIdTokenForDeveloperIdentity", "*")):
+            self.check(False, "ApplyRole", action, resource)
+
+    def test_object_lock(self):
+        for action in ("PutBucketObjectLockConfiguration", "PutBucketAbac", "PutBucketVersioning", "PutLifecycleConfiguration", "DeleteBucket",
+                       "DeleteBucketPolicy", "PutBucketPolicy", "TagResource"):
+            self.check(True, "ApplyRole", "s3:" + action, self.BUCKET, **{TAG: ME})
+            # The tag of a bucket counts only with ABAC on, which iac-opentofu turns on.
+            self.check(False, "ApplyRole", "s3:" + action, self.BUCKET, **{TAG: OTHER})
+            self.check(False, "PlanRole", "s3:" + action, self.BUCKET, **{TAG: ME})
+        for role in ("PlanRole", "ApplyRole"):
+            for owner in (ME, OTHER):
+                for action in ("GetBucketObjectLockConfiguration", "GetBucketAbac", "GetLifecycleConfiguration", "GetBucketPolicy", "ListBucket"):
+                    self.check(True, role, "s3:" + action, self.BUCKET, **{TAG: owner})
+            for action in ("BypassGovernanceRetention", "DeleteObjectVersion", "PutObjectRetention", "PutObjectLegalHold", "PutObjectAcl"):
+                self.assertFalse(decide([{"Effect": "Allow", "Action": "*", "Resource": "*"}] + self.template.statements(role), "s3:" + action,
+                                        self.BUCKET + "/a", {SUB: ME, TAG: ME}), action)
+        self.check(False, "ApplyRole", "s3:DeleteObject", self.BUCKET + "/a", **{TAG: OTHER})
+        ceiling = [{"Effect": "Allow", "Action": "*", "Resource": "*"}] + self.template.managed(CEILING)
+        self.assertFalse(decide(ceiling, "s3:BypassGovernanceRetention", self.BUCKET + "/a", {"aws:PrincipalTag/flowaxis:app": "api"}))
+
+    def test_a_bucket_does_not_open_to_the_public(self):
+        for action in ("PutBucketPublicAccessBlock", "PutBucketOwnershipControls", "PutBucketAcl"):
+            self.check(False, "ApplyRole", "s3:" + action, self.BUCKET, **{TAG: ME})
+
+    def test_roles_anywhere(self):
+        for action in ("UpdateProfile", "DeleteProfile", "DisableProfile", "TagResource", "PutAttributeMapping"):
+            self.check(True, "ApplyRole", "rolesanywhere:" + action, self.PROFILE, **{TAG: ME})
+            self.check(False, "ApplyRole", "rolesanywhere:" + action, self.PROFILE, **{TAG: OTHER})
+        self.check(True, "ApplyRole", "rolesanywhere:CreateProfile", "*", **{NEW: ME})
+        self.check(False, "ApplyRole", "rolesanywhere:CreateProfile", "*", **{NEW: OTHER})
+        for resource in (self.ANCHOR, self.ANCHOR.replace("trust-anchor", "crl")):
+            for action in ("UpdateTrustAnchor", "DeleteTrustAnchor", "DisableTrustAnchor", "TagResource", "UntagResource", "UpdateCrl",
+                           "PutNotificationSettings", "NewAction"):
+                self.check(False, "ApplyRole", "rolesanywhere:" + action, resource, **{TAG: ME})
+        for action in ("CreateTrustAnchor", "ImportCrl"):
+            self.check(False, "ApplyRole", "rolesanywhere:" + action, "*", **{NEW: ME})
+        for role in ("PlanRole", "ApplyRole"):
+            self.check(True, role, "rolesanywhere:GetTrustAnchor", self.ANCHOR, **{TAG: ME})
+            self.check(True, role, "rolesanywhere:ListTagsForResource", "*")
+        role = IAM + "role/fx-backup-writer"
+        self.check(True, "ApplyRole", "iam:PassRole", role, **{"iam:PassedToService": "rolesanywhere.amazonaws.com"})
+
+    def test_data_that_a_whole_service_would_open(self):
+        machine = f"arn:aws:states:{REGION}:{ACCOUNT}:stateMachine:fx-api"
+        for action, resource in (("lambda:InvokeFunctionUrl", FUNCTION), ("lambda:GetDurableExecutionState", FUNCTION), ("logs:FilterLogEvents", self.LOGS),
+                                 ("logs:GetLogEvents", self.LOGS), ("logs:StartQuery", self.LOGS), ("logs:Unmask", self.LOGS),
+                                 ("states:StartExecution", machine), ("states:StartSyncExecution", machine),
+                                 ("states:GetActivityTask", machine.replace("stateMachine", "activity")), ("events:PutRawEvents", BUS),
+                                 ("dynamodb:ReadDataForReplication", TABLE), ("dynamodb:ExportTableToPointInTime", TABLE),
+                                 ("cognito-idp:StartUserImportJob", POOL), ("sns:PublishBatch", TOPIC)):
+            for role in ("PlanRole", "ApplyRole"):
+                self.check(False, role, action, resource, **{TAG: ME})
+
+    def test_other_accounts_and_private_keys(self):
+        certificate = f"arn:aws:acm:{REGION}:{ACCOUNT}:certificate/1"
+        for action, resource in (("acm:ExportCertificate", certificate), ("acm:RevokeMemberCertificate", certificate),
+                                 ("lambda:PutResourcePolicy", FUNCTION), ("lambda:AddLayerVersionPermission", self.LAYER + ":1"),
+                                 ("events:PutResourcePolicy", BUS), ("logs:PutResourcePolicy", self.LOGS), ("dynamodb:AssociateTableReplica", TABLE),
+                                 ("secretsmanager:AssociateCrossAccountReplica", SECRET), ("cognito-idp:UpdateProvisionedLimit", "*")):
+            self.check(False, "ApplyRole", action, resource, **{TAG: ME})
+
+    def test_limits_that_depend_on_the_request(self):
+        for action in ("CreateFunctionUrlConfig", "UpdateFunctionUrlConfig"):
+            self.check(True, "ApplyRole", "lambda:" + action, FUNCTION, **{TAG: ME, "lambda:FunctionUrlAuthType": "AWS_IAM"})
+            self.check(False, "ApplyRole", "lambda:" + action, FUNCTION, **{TAG: ME, "lambda:FunctionUrlAuthType": "NONE"})
+            self.check(False, "ApplyRole", "lambda:" + action, FUNCTION, **{TAG: ME})
+        policy = ("secretsmanager:PutResourcePolicy", SECRET)
+        self.check(True, "ApplyRole", *policy, **{TAG: ME, "secretsmanager:BlockPublicPolicy": "true"})
+        self.check(False, "ApplyRole", *policy, **{TAG: ME, "secretsmanager:BlockPublicPolicy": "false"})
+        self.check(False, "ApplyRole", *policy, **{TAG: ME})
+        for action in ("cloudwatch:PutMetricAlarm", "cloudwatch:PutCompositeAlarm"):
+            self.check(True, "ApplyRole", action, self.ALARM, **{TAG: ME, "cloudwatch:AlarmActions": [TOPIC, FUNCTION]})
+            self.check(True, "ApplyRole", action, self.ALARM, **{TAG: ME})
+            for other in (f"arn:aws:automate:{REGION}:ec2:terminate", TOPIC.replace(ACCOUNT, "444455556666")):
+                self.check(False, "ApplyRole", action, self.ALARM, **{TAG: ME, "cloudwatch:AlarmActions": [TOPIC, other]})
 
 
 class SharedUseTests(CentralCase):

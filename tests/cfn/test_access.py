@@ -89,5 +89,35 @@ class TrustTests(unittest.TestCase):
         load(WorkflowTag="v1.2.0")
 
 
+class BudgetTests(unittest.TestCase):
+    def test_the_budget_is_optional_and_needs_both_values(self):
+        self.assertNotIn("Budget", load().resources)
+        budget = load(MonthlyBudget="30", BudgetEmail="team@example.com").resources["Budget"]["Properties"]
+        self.assertEqual(budget["Budget"]["BudgetLimit"], {"Amount": "30", "Unit": "USD"})
+        self.assertEqual({s["Address"] for n in budget["NotificationsWithSubscribers"] for s in n["Subscribers"]}, {"team@example.com"})
+        for changes in ({"MonthlyBudget": "30"}, {"BudgetEmail": "team@example.com"}, {"MonthlyBudget": "0", "BudgetEmail": "team@example.com"},
+                        {"MonthlyBudget": "30", "BudgetEmail": "team"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                load(**changes)
+
+
+class TrustAnchorTests(unittest.TestCase):
+    PEM = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
+
+    def anchor(self, **changes):
+        return Template(ROOT / "cfn/access/trust-anchor.yaml",
+                        {**dict(Prefix="fx", Name="backup", RepositoryId="20", CertificateBundle=self.PEM), **changes})
+
+    def test_it_belongs_to_one_repository(self):
+        tags = {t["Key"]: t["Value"] for t in self.anchor().resources["Anchor"]["Properties"]["Tags"]}
+        self.assertEqual((tags["flowaxis:repo"], tags["flowaxis:prefix"]), ("repository_id:20", "fx"))
+
+    def test_a_private_key_is_refused(self):
+        key = "-----BEGIN PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY-----\n"
+        for changes in ({"CertificateBundle": key}, {"CertificateBundle": self.PEM + key}, {"RepositoryId": "0"}, {"RepositoryId": "*"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.anchor(**changes)
+
+
 if __name__ == "__main__":
     unittest.main()
