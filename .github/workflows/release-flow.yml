@@ -11,6 +11,9 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: flowaxis-dev/core/.github/workflows/flow.yml@40d985fc253fc0be62a17b9394cb3a6106ea0cff # v2.2.1
+    uses: flowaxis-dev/core/.github/workflows/flow.yml@a6b35b774dd2c9981665c6237168baa48e7f4425 # v2.3.0
+    with:
+      # When this template changes, the GitHub Release asks for a manual UPDATE of <Prefix>-access.
+      access-template: cfn/access/bootstrap-access.yaml
     secrets:
       FLOW_TOKEN: ${{ secrets.FLOW_TOKEN }}

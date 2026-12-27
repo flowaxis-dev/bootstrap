@@ -35,7 +35,7 @@ jobs:
   review:
     permissions:
       contents: read
-    uses: flowaxis-dev/core/.github/workflows/review.yml@40d985fc253fc0be62a17b9394cb3a6106ea0cff # v2.2.1
+    uses: flowaxis-dev/core/.github/workflows/review.yml@a6b35b774dd2c9981665c6237168baa48e7f4425 # v2.3.0
   flowaxis-merge:
     needs: [check, review]
     if: always()

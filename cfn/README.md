@@ -235,6 +235,10 @@ Always denied: the pipeline roles and policies, the OIDC provider, the `<Prefix>
 - The functions of the application may read its data and write `WritableParameter`. Apply deploys their code, so the review of the plan protects that data too.
 - A resource deleted outside OpenTofu may give 403 instead of 404 on the next plan, because the tag no longer exists. Remove it from the state.
 
+## Which versions need an update
+
+From `v8.3.1` on, each version has a [GitHub Release](https://github.com/flowaxis-dev/bootstrap/releases). When `access/bootstrap-access.yaml` changed since the version before, its title and a box at the top ask for a manual UPDATE of `<Prefix>-access`. When you skip versions, read the ones in between too. `v8.3.0` and older have no Release: see the sections below.
+
 ## Update to `v8.3`
 
 1. Move the applications to `iac-opentofu/...@v3.3.0` first. From this update on, IAM lets a pipeline turn on Object Lock, and only that version refuses `COMPLIANCE`. With `DeployTag=v3` an application could still call an older one. `DeployTag=v3.3.0` closes that, and then every new version of `iac-opentofu` needs an update here.
