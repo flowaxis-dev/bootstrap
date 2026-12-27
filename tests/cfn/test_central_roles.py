@@ -50,6 +50,11 @@ class TrustTests(CentralCase):
         for role in WORKFLOWS:
             for other in WORKFLOWS:
                 self.assertEqual(self.template.trusts(role, **self.claims(other)), role == other, (role, other))
+        # A site and a Lambda publish with the same role, each from its own file.
+        for name, expected in (("site-publish", True), ("layer-publish", False), ("site-publish2", False)):
+            own = self.claims("PublishRole")["job_workflow_ref"].replace("lambda-publish", name)
+            for reference in (own, own + ".1.0"):
+                self.assertEqual(self.template.trusts("PublishRole", **self.claims("PublishRole", job_workflow_ref=reference)), expected, reference)
 
     def test_later_versions_of_the_same_major_only(self):
         own = self.claims("PlanRole")["job_workflow_ref"]
@@ -308,6 +313,35 @@ class ServiceTests(CentralCase):
                                  ("cloudfront:CreateSavingsPlan", "*"), ("cognito-identity:SetIdentityPoolRoles", "*"),
                                  ("cognito-identity:GetOpenIdTokenForDeveloperIdentity", "*")):
             self.check(False, "ApplyRole", action, resource)
+
+    def test_what_a_static_site_needs(self):
+        distribution = f"arn:aws:cloudfront::{ACCOUNT}:distribution/E1"
+        function = f"arn:aws:cloudfront::{ACCOUNT}:function/fx-web-router"
+        for action, resource in (("CreateDistribution", "*"), ("CreateFunction", "*"), ("TagResource", distribution)):
+            self.check(True, "ApplyRole", "cloudfront:" + action, resource, **{NEW: ME})
+            self.check(False, "ApplyRole", "cloudfront:" + action, resource, **{NEW: OTHER})
+        for action, resource in (("UpdateDistribution", distribution), ("UpdateFunction", function), ("PublishFunction", function)):
+            self.check(True, "ApplyRole", "cloudfront:" + action, resource, **{TAG: ME})
+            self.check(False, "ApplyRole", "cloudfront:" + action, resource, **{TAG: OTHER})
+        # The deploy uploads each file with the tag of the owner.
+        name = "arn:aws:s3:::fx-web-site/releases/x/index.html"
+        for action in ("s3:PutObject", "s3:PutObjectTagging"):
+            self.check(True, "ApplyRole", action, name, **{"s3:RequestObjectTag/flowaxis:repo": ME})
+            for tags in ({}, {"s3:RequestObjectTag/flowaxis:repo": OTHER}):
+                self.check(False, "ApplyRole", action, name, **tags)
+        self.check(True, "ApplyRole", "s3:GetObject", name, **{"s3:ExistingObjectTag/flowaxis:repo": ME})
+        self.check(True, "ApplyRole", "s3:ListBucket", "arn:aws:s3:::fx-web-site", **{TAG: ME})
+        self.check(True, "ApplyRole", "acm:RequestCertificate", f"arn:aws:acm:us-east-1:{ACCOUNT}:certificate/1", **{NEW: ME})
+
+    def test_no_pipeline_changes_the_shared_access_control(self):
+        control = self.template.resources["SiteAccessControl"]["Properties"]["OriginAccessControlConfig"]
+        self.assertEqual((control["OriginAccessControlOriginType"], control["SigningBehavior"]), ("s3", "always"))
+        resource = f"arn:aws:cloudfront::{ACCOUNT}:origin-access-control/E1"
+        for role in ("PlanRole", "ApplyRole"):
+            self.check(True, role, "cloudfront:ListOriginAccessControls", "*")
+            for kind in ("OriginAccessControl", "CachePolicy", "OriginRequestPolicy", "ResponseHeadersPolicy"):
+                for verb in ("Create", "Update", "Delete"):
+                    self.check(False, role, f"cloudfront:{verb}{kind}", resource, **{TAG: ME})
 
     def test_object_lock(self):
         for action in ("PutBucketObjectLockConfiguration", "PutBucketAbac", "PutBucketVersioning", "PutLifecycleConfiguration", "DeleteBucket",

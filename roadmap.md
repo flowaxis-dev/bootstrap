@@ -14,3 +14,4 @@
 
 - Release flow in use: pull requests and tags are created by Core `flow.yml`. Next: confirm the first automatic tag of this repository.
 - In review — Notice of a manual update in the GitHub Release. Next: confirm it on the first version that changes the access template.
+- In review — Origin access control for static sites and publication from `site-publish.yml`. Next: update the access stack by hand, then deliver one site in a sandbox account.

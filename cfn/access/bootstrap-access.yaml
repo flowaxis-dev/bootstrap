@@ -271,6 +271,19 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-plan'
                   - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${Prefix}-apply'
 
+  # CloudFront signs its requests to the private bucket of a site with this. It accepts neither a tag nor a name in the ARN, so no
+  # pipeline may create or change one, and every site of the prefix uses this one. It opens no bucket: the policy of each bucket
+  # names its own distribution. iac-opentofu finds it by name and gives the ID to the root.
+  SiteAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${Prefix}-site'
+        Description: Signs the requests of CloudFront to the private buckets of static sites.
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
   # A budget belongs to the account and not to an application, so no pipeline role has budgets:*.
   Budget:
     Type: AWS::Budgets::Budget
@@ -1832,6 +1845,8 @@ Resources:
                 token.actions.githubusercontent.com:job_workflow_ref:
                   - !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/lambda-publish.yml@refs/tags/${WorkflowTag}'
                   - !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/lambda-publish.yml@refs/tags/${WorkflowTag}.*'
+                  - !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/site-publish.yml@refs/tags/${WorkflowTag}'
+                  - !Sub '${WorkflowOrg}/${WorkflowRepo}/.github/workflows/site-publish.yml@refs/tags/${WorkflowTag}.*'
 
   PlanRole:
     Type: AWS::IAM::Role
@@ -1927,6 +1942,8 @@ Resources:
                   - !Sub '${WorkflowOrg}/iac-opentofu/.github/workflows/deploy.yml@refs/tags/${DeployTag}.*'
 
 Outputs:
+  SiteAccessControlId:
+    Value: !GetAtt SiteAccessControl.Id
   TemplateBucketName:
     Value: !Ref TemplateBucketResource
   StateBucketName:
