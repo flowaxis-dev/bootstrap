@@ -13,3 +13,4 @@
 - In review — Whole services with limits, protected retention, trust anchors and a budget. Next: run Access Analyzer, update the access stack of a sandbox account by hand, then create a bucket with Object Lock from a pipeline and confirm that another repository cannot change it.
 
 - Release flow in use: pull requests and tags are created by Core `flow.yml`. Next: confirm the first automatic tag of this repository.
+- In review — Notice of a manual update in the GitHub Release. Next: confirm it on the first version that changes the access template.

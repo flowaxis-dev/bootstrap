@@ -49,3 +49,7 @@ The template changed three times in two days, and two of those were only an acti
 Protected retention came with it: Object Lock, Roles Anywhere profiles, a template for trust anchors that only an administrator launches, and an optional budget.
 
 The newly allowed actions were listed by comparing both versions with the AWS service reference. That list is what filled the limits. `tests/cfn/run.sh` passes locally with 115 tests. One old test changed on purpose: it refused `ec2.amazonaws.com` as the caller of a function. With the longest names the largest policy, the runtime ceiling, has 6,106 of 6,144 characters, so the next addition there has to shorten something. Policy was NOT validated with Access Analyzer — manual review required before attachment. Nothing ran in an account. AWS does not say whether `CreateProfile` needs `iam:PassRole`; Apply has it for its own roles in any case.
+
+## 2026-12-27 · Notice of a manual update in the GitHub Release
+
+`release-flow.yml` and the review check use Core `v2.3.0`, which publishes a GitHub Release with each tag and accepts the pull requests of Dependabot. The flow gets the path of `cfn/access/bootstrap-access.yaml`, so a version that changes it asks for the manual update of `<Prefix>-access`. A test checks the path. No template changed, so this version needs no new update, and its Release has no notice. The first notice comes with the next change of the template.

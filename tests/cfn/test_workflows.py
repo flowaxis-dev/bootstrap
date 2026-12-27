@@ -3,6 +3,8 @@ from pathlib import Path
 import re
 import unittest
 
+import yaml
+
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
 
 
@@ -12,6 +14,11 @@ class WorkflowTests(unittest.TestCase):
                 for caller, name in (("release-flow.yml", "flow.yml"), ("check.yml", "review.yml"))]
         self.assertTrue(all(pins))
         self.assertEqual(pins[0][1], pins[1][1])
+
+    def test_the_release_watches_the_access_stack(self):
+        inputs = yaml.safe_load((WORKFLOWS / "release-flow.yml").read_text())["jobs"]["flow"].get("with", {})
+        self.assertEqual(inputs, {"access-template": "cfn/access/bootstrap-access.yaml"})
+        self.assertTrue((WORKFLOWS.parents[1] / inputs["access-template"]).is_file())
 
 
 if __name__ == "__main__":
