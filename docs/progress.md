@@ -53,3 +53,7 @@ The newly allowed actions were listed by comparing both versions with the AWS se
 ## 2026-12-27 · Notice of a manual update in the GitHub Release
 
 `release-flow.yml` and the review check use Core `v2.3.0`, which publishes a GitHub Release with each tag and accepts the pull requests of Dependabot. The flow gets the path of `cfn/access/bootstrap-access.yaml`, so a version that changes it asks for the manual update of `<Prefix>-access`. A test checks the path. No template changed, so this version needs no new update, and its Release has no notice. The first notice comes with the next change of the template.
+
+## 2026-12-27 · Static sites
+
+The access stack creates one origin access control per prefix, `<Prefix>-site`, and `<Prefix>-publish` also accepts `site-publish.yml` of `cloud-aws`. No permission of Plan or Apply changed: the tests confirm with the offline model that the existing ones cover a distribution, its functions, the files with the owner tag and a certificate in `us-east-1`, and that nobody in a pipeline changes the shared access control or a CloudFront policy. The policies stay closed because AWS gives them neither a tag nor a name in the ARN (service authorization reference, read on 2026-12-27). Nothing ran in an account.
