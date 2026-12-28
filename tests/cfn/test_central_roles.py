@@ -333,6 +333,29 @@ class ServiceTests(CentralCase):
         self.check(True, "ApplyRole", "s3:ListBucket", "arn:aws:s3:::fx-web-site", **{TAG: ME})
         self.check(True, "ApplyRole", "acm:RequestCertificate", f"arn:aws:acm:us-east-1:{ACCOUNT}:certificate/1", **{NEW: ME})
 
+    def test_a_certificate_uses_the_key_of_acm(self):
+        home = "sa-east-1"
+        self.template = load_access(home, WorkflowTag="v7")
+
+        def key(region, account=ACCOUNT):
+            return f"arn:aws:kms:{region}:{account}:key/1"
+
+        def via(service, region):
+            return {"kms:ViaService": f"{service}.{region}.amazonaws.com"}
+
+        for action in ("kms:CreateGrant", "kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey"):
+            for region in (home, "us-east-1"):
+                self.check(True, "ApplyRole", action, key(region), **via("acm", region))
+                self.check(False, "PlanRole", action, key(region), **via("acm", region))
+                self.check(False, "ApplyRole", action, key(region))
+                self.check(False, "ApplyRole", action, key(region, "999988887777"), **via("acm", region))
+            self.check(False, "ApplyRole", action, key("eu-west-1"), **via("acm", "eu-west-1"))
+            # The other services stay in the region of the stack.
+            for service in ("lambda", "secretsmanager", "ssm", "s3"):
+                self.check(False, "ApplyRole", action, key("us-east-1"), **via(service, "us-east-1"))
+        for action in ("kms:Decrypt", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"):
+            self.check(False, "ApplyRole", action, key("us-east-1"), **via("acm", "us-east-1"))
+
     def test_no_pipeline_changes_the_shared_access_control(self):
         control = self.template.resources["SiteAccessControl"]["Properties"]["OriginAccessControlConfig"]
         self.assertEqual((control["OriginAccessControlOriginType"], control["SigningBehavior"]), ("s3", "always"))

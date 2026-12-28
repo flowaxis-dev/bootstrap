@@ -248,6 +248,10 @@ Always denied: the pipeline roles and policies, the OIDC provider, the `<Prefix>
 
 From `v8.3.1` on, each version has a [GitHub Release](https://github.com/flowaxis-dev/bootstrap/releases). When `access/bootstrap-access.yaml` changed since the version before, its title and a box at the top ask for a manual UPDATE of `<Prefix>-access`. When you skip versions, read the ones in between too. `v8.3.0` and older have no Release: see the sections below.
 
+## Update to `v8.4.1`
+
+Up to `v8.4.0`, `RequestCertificate` fails with `AccessDeniedException` on a KMS action, because ACM uses the key `aws/acm` with the permissions of the caller. Update `<Prefix>-access` by hand, with `CAPABILITY_NAMED_IAM` and the same parameters. Coming from `v8.4.0`, the change set must show one policy changed in place, `<Prefix>-pipeline-change-compute`, and nothing else. An application that requests no certificate does not need this version.
+
 ## Update to `v8.4`
 
 For static sites. Update `<Prefix>-access` by hand, with `CAPABILITY_NAMED_IAM` and the same parameters. Coming from `v8.3`, the change set must show one new resource, `SiteAccessControl`, and one change in place, the trust of `<Prefix>-publish`, which also accepts `site-publish.yml`. Nothing is removed or replaced. The person who runs it needs `cloudfront:CreateOriginAccessControl`. A Lambda application does not need this version.

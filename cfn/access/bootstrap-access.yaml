@@ -1577,6 +1577,17 @@ Resources:
                   - !Sub 'lambda.${AWS::Region}.amazonaws.com'
                   - !Sub 'secretsmanager.${AWS::Region}.amazonaws.com'
                   - !Sub 'ssm.${AWS::Region}.amazonaws.com'
+          # ACM protects the private key of a certificate with aws/acm and the permissions of the caller. CloudFront reads
+          # certificates in us-east-1 only, so that region is fixed next to the one of the stack.
+          - Sid: CertificateKeys
+            Effect: Allow
+            Action: [kms:CreateGrant, kms:DescribeKey, kms:Encrypt, kms:GenerateDataKey]
+            Resource: !Sub 'arn:${AWS::Partition}:kms:*:${AWS::AccountId}:key/*'
+            Condition:
+              StringEquals:
+                kms:ViaService:
+                  - !Sub 'acm.${AWS::Region}.amazonaws.com'
+                  - acm.us-east-1.amazonaws.com
 
   # Apply only. Runtime roles, and resources with a generated ID.
   PipelineChangeAccessPolicy:
