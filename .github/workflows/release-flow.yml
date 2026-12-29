@@ -10,10 +10,11 @@ jobs:
   flow:
     permissions:
       contents: write
-      pull-requests: write
-    uses: flowaxis-dev/core/.github/workflows/flow.yml@a6b35b774dd2c9981665c6237168baa48e7f4425 # v2.3.0
+      pull-requests: read
+    uses: flowaxis-dev/core/.github/workflows/flow.yml@0325ce50203ad5291bb3bb3c23bae3f41e83f860 # v3.0.0
     with:
+      app-client-id: ${{ vars.FLOW_APP_CLIENT_ID }}
       # When this template changes, the GitHub Release asks for a manual UPDATE of <Prefix>-access.
       access-template: cfn/access/bootstrap-access.yaml
     secrets:
-      FLOW_TOKEN: ${{ secrets.FLOW_TOKEN }}
+      FLOW_APP_PRIVATE_KEY: ${{ secrets.FLOW_APP_PRIVATE_KEY }}

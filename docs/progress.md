@@ -61,3 +61,7 @@ The access stack creates one origin access control per prefix, `<Prefix>-site`, 
 ## 2026-12-28 · KMS for ACM certificates
 
 A deployment with `v8.4.0` failed in `RequestCertificate`, in `us-east-1`, with `AccessDeniedException` on a KMS action whose name AWS cut after `kms:Descr`. Apply had KMS only through Lambda, Secrets Manager and Parameter Store in the region of the stack. The new statement `CertificateKeys` of `<Prefix>-pipeline-change-compute` allows `kms:CreateGrant`, `kms:DescribeKey`, `kms:Encrypt` and `kms:GenerateDataKey` in this account, only through ACM in the region of the stack or in `us-east-1`. Plan did not change. The ACM page on API permissions does not mention KMS (read on 2026-12-28), so only the describe action is confirmed by the error; the others follow the statement next to it. The roles of the older model, in `lambda-app.yaml`, have the same gap and did not change. `tests/cfn/run.sh` passes locally with 119 tests. Policy was NOT validated with Access Analyzer — manual review required before attachment. Nothing ran in an account.
+
+## 2026-12-29 · GitHub App in the release flow
+
+`release-flow.yml` and the review check use Core `v3.0.0`. The pull requests of the flow are opened with a token of the GitHub App in `FLOW_APP_CLIENT_ID` and `FLOW_APP_PRIVATE_KEY` instead of `FLOW_TOKEN`, so their checks start without a click. Without the App the run fails and says what is missing. The tag still uses `GITHUB_TOKEN`.

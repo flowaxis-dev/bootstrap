@@ -17,7 +17,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_the_release_watches_the_access_stack(self):
         inputs = yaml.safe_load((WORKFLOWS / "release-flow.yml").read_text())["jobs"]["flow"].get("with", {})
-        self.assertEqual(inputs, {"access-template": "cfn/access/bootstrap-access.yaml"})
+        self.assertEqual(inputs, {"app-client-id": "${{ vars.FLOW_APP_CLIENT_ID }}", "access-template": "cfn/access/bootstrap-access.yaml"})
         self.assertTrue((WORKFLOWS.parents[1] / inputs["access-template"]).is_file())
 
 
